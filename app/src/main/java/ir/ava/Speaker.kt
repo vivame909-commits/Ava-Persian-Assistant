@@ -1,0 +1,90 @@
+package ir.ava
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.util.Log
+import com.k2fsa.sherpa.onnx.OfflineTts
+import com.k2fsa.sherpa.onnx.OfflineTtsConfig
+import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
+import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+
+/** صدای زن هانیه، کاملاً آفلاین. همهٔ کارها روی یک رشتهٔ جدا انجام می‌شود. */
+class Speaker(private val context: Context) {
+    private val executor = Executors.newSingleThreadExecutor()
+    private val pending = AtomicInteger(0)
+    private var tts: OfflineTts? = null
+
+    val busy: Boolean get() = pending.get() > 0
+
+    fun say(text: String) = enqueue {
+        val engine = tts ?: load().also { tts = it }
+        // بعد از هر جمله مکث کوتاهی می‌گذاریم
+        for (sentence in text.split(Regex("(?<=[.!?؟،؛])\\s+")).filter { it.isNotBlank() }) {
+            val audio = engine.generate(sentence)
+            play(audio.samples, audio.sampleRate)
+            Thread.sleep(if (sentence.last() in "،؛") 150L else 350L)
+        }
+    }
+
+    fun play(samples: FloatArray, sampleRate: Int) {
+        if (samples.isEmpty()) return
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                    .setSampleRate(sampleRate)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+            )
+            .setTransferMode(AudioTrack.MODE_STATIC)
+            .setBufferSizeInBytes(samples.size * 4)
+            .build()
+        track.write(samples, 0, samples.size, AudioTrack.WRITE_BLOCKING)
+        track.play()
+        Thread.sleep(samples.size * 1000L / sampleRate + 100)
+        track.release()
+    }
+
+    fun enqueue(work: () -> Unit) {
+        if (executor.isShutdown) return
+        pending.incrementAndGet()
+        executor.execute {
+            try {
+                work()
+            } catch (e: Exception) {
+                Log.e("Ava", "speech failed", e)
+            } finally {
+                pending.decrementAndGet()
+            }
+        }
+    }
+
+    private fun load(): OfflineTts {
+        val dir = Assets.install(context, "tts").absolutePath
+        val vits = OfflineTtsVitsModelConfig(
+            model = "$dir/fa-haaniye_low.onnx",
+            tokens = "$dir/tokens.txt",
+            dataDir = "$dir/espeak-ng-data"
+        )
+        val model = OfflineTtsModelConfig(vits = vits, numThreads = 2)
+        return OfflineTts(config = OfflineTtsConfig(model = model))
+    }
+
+    fun shutdown() {
+        enqueue {
+            tts?.release()
+            tts = null
+        }
+        executor.shutdown()
+    }
+}
