@@ -69,7 +69,7 @@ class AvaService : Service() {
         }
         when (intent?.action) {
             ACTION_LISTEN -> {
-                listenUntil = SystemClock.elapsedRealtime() + 8000
+                listenUntil = SystemClock.elapsedRealtime() + 15000
                 status("بگویید، گوش می‌دهم")
             }
             ACTION_SAY -> intent.getStringExtra(EXTRA_TEXT)?.let { speaker.say(it) }
@@ -87,13 +87,18 @@ class AvaService : Service() {
             recognizer = Recognizer(model, RATE.toFloat())
             val size = maxOf(AudioRecord.getMinBufferSize(
                 RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT) * 2, RATE)
-            mic = AudioRecord(MediaRecorder.AudioSource.MIC, RATE,
+            mic = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE,
                 AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, size)
             check(mic.state == AudioRecord.STATE_INITIALIZED) { "میکروفن آماده نشد" }
             mic.startRecording()
             status("آماده‌ام. بگویید: آوا، ساعت چنده")
             val buffer = ByteArray(4096)
             var muted = false
+            var blocks = 0
+            var peak = 0
+            var lastHeard = "هیچ"
+            // آیا جمله‌ای که الان گفته می‌شود بعد از زدن «صحبت کن» شروع شده است؟
+            var inWindow = false
             while (running) {
                 val count = mic.read(buffer, 0, buffer.size)
                 check(count >= 0) { "خطای میکروفن: $count" }
@@ -105,11 +110,33 @@ class AvaService : Service() {
                 if (muted) {
                     recognizer.reset()
                     muted = false
-                    if (listenUntil > 0) listenUntil = SystemClock.elapsedRealtime() + 8000
+                    if (listenUntil > 0) listenUntil = SystemClock.elapsedRealtime() + 15000
                 }
                 wav?.write(buffer, count)
+                // بلندی صدای میکروفن، برای پیدا کردن مشکل
+                for (i in 0 until count - 1 step 2) {
+                    val sample = (buffer[i + 1].toInt() shl 8) or (buffer[i].toInt() and 0xff)
+                    peak = maxOf(peak, kotlin.math.abs(sample))
+                }
                 if (recognizer.acceptWaveForm(buffer, count)) {
-                    handle(JSONObject(recognizer.result).optString("text"))
+                    val heard = JSONObject(recognizer.result).optString("text")
+                    if (heard.isNotBlank()) {
+                        lastHeard = heard
+                        status("شنیدم: $heard")
+                        handle(heard, inWindow)
+                    }
+                    inWindow = false
+                } else {
+                    val partial = JSONObject(recognizer.partialResult).optString("partial")
+                    if (partial.isNotBlank() && SystemClock.elapsedRealtime() < listenUntil) {
+                        inWindow = true
+                    }
+                    if (++blocks >= 8) {
+                        val now = partial.ifBlank { lastHeard }
+                        status("میکروفن: ${peak * 100 / 32768}٪ | شنیده: $now")
+                        blocks = 0
+                        peak = 0
+                    }
                 }
             }
         } catch (e: Exception) {
@@ -124,23 +151,23 @@ class AvaService : Service() {
         }
     }
 
-    private fun handle(heard: String) {
+    private fun handle(heard: String, inWindow: Boolean) {
         val text = AvaBrain.normalize(heard)
         if (text.isEmpty()) return
         val words = text.split(" ")
-        val woke = "آوا" in words
-        val pushed = SystemClock.elapsedRealtime() < listenUntil
+        val names = setOf("آوا", "اوا", "آوای")
+        val woke = words.any { it in names }
+        val pushed = inWindow || SystemClock.elapsedRealtime() < listenUntil
         if (!woke && !pushed) return
-        val command = words.filter { it != "آوا" }.joinToString(" ")
+        val command = words.filter { it !in names }.joinToString(" ")
         // هنگام ضبط، فقط فرمان توقف پذیرفته می‌شود
         if (wav != null && !("توقف" in words || "تمام" in words)) return
         if (command.isEmpty()) {
-            listenUntil = SystemClock.elapsedRealtime() + 8000
+            listenUntil = SystemClock.elapsedRealtime() + 15000
             speaker.say("بله؟")
             return
         }
         listenUntil = 0
-        status("شنیدم: $command")
         val reply = AvaBrain.reply(command)
         when (reply.action) {
             Action.START_RECORDING -> {
