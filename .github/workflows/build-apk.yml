@@ -1,0 +1,49 @@
+name: Build Ava APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Download speech library, Haaniye voice and Persian recognition model
+        run: |
+          set -euo pipefail
+          BASE=https://github.com/k2-fsa/sherpa-onnx/releases/download
+          mkdir -p app/libs app/src/main/assets
+          curl -fL --retry 3 -o app/libs/sherpa-onnx.aar $BASE/v1.13.8/sherpa-onnx-1.13.8.aar
+
+          curl -fL --retry 3 -o voice.tar.bz2 $BASE/tts-models/vits-piper-fa-haaniye_low.tar.bz2
+          tar -xjf voice.tar.bz2
+          mv vits-piper-fa-haaniye_low app/src/main/assets/tts
+
+          curl -fL --retry 3 -o stt.zip https://alphacephei.com/vosk/models/vosk-model-small-fa-0.42.zip
+          unzip -q stt.zip
+          mv vosk-model-small-fa-0.42 app/src/main/assets/stt
+
+      - name: Build APK
+        run: gradle assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ava-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
