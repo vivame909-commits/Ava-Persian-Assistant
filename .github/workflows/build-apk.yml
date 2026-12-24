@@ -24,26 +24,47 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Prepare signing key
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SIGNING_KEY" ] || [ -z "$SIGNING_PASSWORD" ]; then
+            echo "::error::Add the SIGNING_KEY and SIGNING_PASSWORD secrets first"
+            exit 1
+          fi
+          echo "$SIGNING_KEY" | base64 -d > "$RUNNER_TEMP/ava.jks"
+
       - name: Download speech library, Haaniye voice and Persian recognition model
         run: |
           set -euo pipefail
           BASE=https://github.com/k2-fsa/sherpa-onnx/releases/download
-          mkdir -p app/libs app/src/main/assets
+          mkdir -p app/libs data/src/main/assets
           curl -fL --retry 3 -o app/libs/sherpa-onnx.aar $BASE/v1.13.8/sherpa-onnx-1.13.8.aar
 
           curl -fL --retry 3 -o voice.tar.bz2 $BASE/tts-models/vits-piper-fa-haaniye_low.tar.bz2
           tar -xjf voice.tar.bz2
-          mv vits-piper-fa-haaniye_low app/src/main/assets/tts
+          mv vits-piper-fa-haaniye_low data/src/main/assets/tts
 
           curl -fL --retry 3 -o stt.zip https://alphacephei.com/vosk/models/vosk-model-small-fa-0.42.zip
           unzip -q stt.zip
-          mv vosk-model-small-fa-0.42 app/src/main/assets/stt
+          mv vosk-model-small-fa-0.42 data/src/main/assets/stt
 
-      - name: Build APK
+      - name: Build APKs
+        env:
+          KEYSTORE_FILE: ${{ runner.temp }}/ava.jks
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
         run: gradle assembleDebug
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Ava-apk
+          name: Ava-app
           path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ava-data
+          path: data/build/outputs/apk/debug/*.apk
           if-no-files-found: error
