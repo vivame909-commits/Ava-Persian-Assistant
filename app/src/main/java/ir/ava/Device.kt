@@ -7,6 +7,7 @@ import android.hardware.camera2.CameraManager
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.view.KeyEvent
 import android.net.Uri
 import android.os.BatteryManager
 import android.provider.ContactsContract.CommonDataKinds.Phone
@@ -20,7 +21,35 @@ class Device(private val context: Context) {
     private var songs: List<Uri> = emptyList()
     private var index = 0
 
+    /** آیا خود آوا (نه برنامهٔ دیگر) آهنگ پخش می‌کند؟ */
     val musicPlaying: Boolean get() = player != null
+
+    val otherMusicPlaying: Boolean
+        get() = context.getSystemService(AudioManager::class.java).isMusicActive
+
+    /** مثل دکمهٔ هدفون: برنامهٔ موسیقی گوشی را کنترل می‌کند. */
+    fun mediaKey(code: Int) {
+        val audio = context.getSystemService(AudioManager::class.java)
+        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+    }
+
+    @Synchronized
+    fun pauseOwn() {
+        player?.pause()
+    }
+
+    @Synchronized
+    fun resumeOwn() {
+        player?.start()
+    }
+
+    @Synchronized
+    fun previousSong() {
+        if (songs.isEmpty()) return
+        index = (index + songs.size - 1) % songs.size
+        start()
+    }
 
     fun findContact(spoken: String): Contact? {
         val wanted = AvaBrain.normalize(spoken)

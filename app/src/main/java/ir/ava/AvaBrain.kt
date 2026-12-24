@@ -14,12 +14,22 @@ sealed class Command {
     object PlayLast : Command()
     object PlayMusic : Command()
     object NextMusic : Command()
+    object PreviousMusic : Command()
+    object PauseMusic : Command()
+    object ResumeMusic : Command()
+    object OpenMusic : Command()
     object Stop : Command()
     object Unknown : Command()
     data class Torch(val on: Boolean) : Command()
     data class Volume(val up: Boolean) : Command()
     data class Call(val name: String) : Command()
     data class Sms(val name: String) : Command()
+    data class OpenApp(val name: String) : Command()
+    data class AddNote(val text: String) : Command()
+    object ReadNotes : Command()
+    object ClearNotes : Command()
+    /** minutes: «ده دقیقه دیگه» ، hour و minute: «ساعت هشت و نیم» */
+    data class Reminder(val minutes: Int?, val hour: Int?, val minute: Int, val message: String) : Command()
 }
 
 /** تشخیص فرمان از روی متن. برای فرمان تازه، یک شاخه به when اضافه کن. */
@@ -37,11 +47,22 @@ object AvaBrain {
         fun has(vararg keys: String) = keys.any { it in words }
         fun name() = words.filter { it !in filler }.joinToString(" ")
         val music = has("موسیقی", "آهنگ", "موزیک", "اهنگ")
+        // یادداشت و یادآور اول بررسی می‌شوند، چون متنشان هر کلمه‌ای می‌تواند داشته باشد
+        if (words.any { it.startsWith("یادداشت") }) return note(words)
+        if (has("یادم", "یادآوری", "یادآور", "خبرم", "بیدارم")) return reminder(words)
+        if (has("باز") && !music) {
+            val skip = setOf("باز", "کن", "رو", "را", "برنامه", "لطفا")
+            return Command.OpenApp(words.filter { it !in skip }.joinToString(" "))
+        }
         return when {
             has("پیامک", "پیام") || (has("اس") && has("ام")) -> Command.Sms(name())
             has("زنگ", "تماس") -> Command.Call(name())
             has("چراغ") -> Command.Torch(!has("خاموش"))
             has("بعدی") -> Command.NextMusic
+            has("قبلی") -> Command.PreviousMusic
+            has("مکث") || (has("نگه") && has("دار", "دارش")) -> Command.PauseMusic
+            has("ادامه") -> Command.ResumeMusic
+            music && has("باز") -> Command.OpenMusic
             has("توقف", "تمام", "قطع", "ساکت", "بسه") -> Command.Stop
             music -> if (has("خاموش")) Command.Stop else Command.PlayMusic
             has("ضبط") -> if (has("پخش")) Command.PlayLast else Command.Record
@@ -56,6 +77,83 @@ object AvaBrain {
             has("کمک", "راهنما") -> Command.Help
             else -> Command.Unknown
         }
+    }
+
+    private fun note(words: List<String>): Command {
+        if (words.any { it == "بخوان" || it == "بخون" || it == "بگو" }) return Command.ReadNotes
+        if (words.any { it == "پاک" || it == "حذف" }) return Command.ClearNotes
+        val at = words.indexOfFirst { it.startsWith("یادداشت") }
+        var rest = words.drop(at + 1)
+        while (rest.firstOrNull() in setOf("کن", "بردار", "بنویس", "که")) rest = rest.drop(1)
+        return Command.AddNote(rest.joinToString(" "))
+    }
+
+    private fun reminder(words: List<String>): Command {
+        var minutes: Int? = null
+        var hour: Int? = null
+        var minute = 0
+        val used = mutableSetOf<Int>()
+        var i = 0
+        while (i < words.size) {
+            if (words[i] == "ساعت") {
+                // «ساعت هشت و نیم»
+                val h = Numbers.read(words, i + 1)
+                if (h != null && h.first < 24) {
+                    hour = h.first
+                    var end = h.second
+                    if (words.getOrNull(end) == "و") {
+                        Numbers.read(words, end + 1)?.let { minute = it.first % 60; end = it.second }
+                    }
+                    if (words.getOrNull(end) == "دقیقه") end++
+                    used.addAll(i until end)
+                    i = end
+                    continue
+                }
+            }
+            // «یه ربع دیگه»
+            if (words[i] == "ربع" && words.getOrNull(i + 1) != "ساعت") {
+                minutes = (minutes ?: 0) + 15
+                used.add(i)
+                i++
+                continue
+            }
+            val n = Numbers.read(words, i)
+            if (n != null) {
+                var unit = n.second
+                val half = words.getOrNull(unit) == "و" && words.getOrNull(unit + 1) == "نیم"
+                if (half) unit += 2
+                val factor = when (words.getOrNull(unit)) {
+                    "دقیقه" -> 1
+                    "ساعت" -> 60
+                    else -> 0
+                }
+                if (factor > 0) {
+                    // «نیم ساعت» و «ربع ساعت» یعنی ۳۰ و ۱۵ دقیقه
+                    val part = factor == 60 && (words[i] == "نیم" || words[i] == "ربع")
+                    var amount = if (part) n.first else n.first * factor
+                    if (half) amount += factor / 2
+                    var end = unit + 1
+                    // «یک ساعت و نیم»
+                    if (words.getOrNull(end) == "و") {
+                        val extra = words.getOrNull(end + 1)
+                        if (factor == 60 && (extra == "نیم" || extra == "ربع")) {
+                            amount += if (extra == "نیم") 30 else 15
+                            end += 2
+                        }
+                    }
+                    minutes = (minutes ?: 0) + amount
+                    used.addAll(i until end)
+                    i = end
+                    continue
+                }
+            }
+            i++
+        }
+        val filler = setOf("یادم", "بنداز", "بیانداز", "بینداز", "یادآوری", "یادآور", "خبرم",
+            "بیدارم", "کن", "بده", "دیگه", "دیگر", "بعد", "که", "تا", "لطفا", "یک", "یه", "و")
+        val message = words.filterIndexed { index, w -> index !in used && w !in filler }
+            .joinToString(" ")
+        return Command.Reminder(minutes, hour, minute, message)
     }
 
     fun time(): String {

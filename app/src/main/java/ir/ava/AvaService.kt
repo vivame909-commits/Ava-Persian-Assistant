@@ -11,16 +11,20 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
+import android.view.KeyEvent
 import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Calendar
 import java.util.concurrent.ConcurrentLinkedQueue
 
 /** صفحهٔ برنامه، وقتی روی صفحه دیده می‌شود. */
@@ -45,12 +49,18 @@ class AvaService : Service() {
 
         @Volatile
         var screen: AvaScreen? = null
+
+        @Volatile
+        var instance: AvaService? = null
     }
 
     /** گفتگوی دو مرحله‌ای: تأیید تماس یا گرفتن متن پیامک. */
     private sealed class Waiting {
         data class ConfirmCall(val contact: Contact) : Waiting()
         data class SmsText(val contact: Contact) : Waiting()
+        data class ReminderTime(val message: String) : Waiting()
+        object NoteText : Waiting()
+        object ConfirmClear : Waiting()
     }
 
     @Volatile private var running = false
@@ -61,6 +71,7 @@ class AvaService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private lateinit var speaker: Speaker
     private lateinit var device: Device
+    private lateinit var notes: Notes
 
     // فقط رشتهٔ شنیدن از این‌ها استفاده می‌کند
     private var wav: WavWriter? = null
@@ -72,6 +83,8 @@ class AvaService : Service() {
         super.onCreate()
         speaker = Speaker(applicationContext)
         device = Device(applicationContext)
+        notes = Notes(applicationContext)
+        instance = this
         speaker.preload()
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "آوا", NotificationManager.IMPORTANCE_LOW)
@@ -208,7 +221,9 @@ class AvaService : Service() {
         val command = AvaBrain.parse(words.filter { it !in NAMES }.joinToString(" "))
         // فرمان‌هایی که ممکن است ادامه داشته باشند، منتظر سکوت می‌مانند
         return command != Command.Unknown && command != Command.PlayLast &&
-            command !is Command.Call && command !is Command.Sms
+            command !is Command.Call && command !is Command.Sms &&
+            command !is Command.Reminder && command !is Command.AddNote &&
+            command !is Command.OpenApp
     }
 
     private fun hear(heard: String, inWindow: Boolean) {
@@ -257,11 +272,27 @@ class AvaService : Service() {
                 if (!device.torch(command.on)) "این گوشی چراغ قوه ندارد."
                 else if (command.on) "چراغ روشن شد." else "چراغ خاموش شد.")
             is Command.Volume -> device.volume(command.up)
-            Command.PlayMusic ->
-                if (!device.playMusic()) speaker.say("آهنگی در گوشی پیدا نکردم.")
-            Command.NextMusic -> device.nextSong()
-            Command.Stop ->
-                if (device.musicPlaying) device.stopMusic() else speaker.say("چشم.")
+            Command.PlayMusic -> playMusic()
+            Command.OpenMusic -> if (!openMusicApp()) {
+                speaker.say("برنامهٔ موسیقی باز نشد. برنامهٔ آوا را روی صفحه باز کنید.")
+            }
+            Command.NextMusic ->
+                if (device.musicPlaying) device.nextSong()
+                else device.mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+            Command.PreviousMusic ->
+                if (device.musicPlaying) device.previousSong()
+                else device.mediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+            Command.PauseMusic ->
+                if (device.musicPlaying) device.pauseOwn()
+                else device.mediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
+            Command.ResumeMusic ->
+                if (device.musicPlaying) device.resumeOwn()
+                else device.mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
+            Command.Stop -> when {
+                device.musicPlaying -> device.stopMusic()
+                device.otherMusicPlaying -> device.mediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
+                else -> speaker.say("چشم.")
+            }
             Command.Record -> {
                 device.stopMusic()
                 speaker.say("ضبط را شروع می‌کنم.")
@@ -276,9 +307,96 @@ class AvaService : Service() {
                 waiting = Waiting.SmsText(it)
                 speaker.say("متن پیامک برای ${it.name} را بگویید.")
             }
+            is Command.OpenApp -> openApp(command.name)
+            is Command.AddNote ->
+                if (command.text.isBlank()) {
+                    waiting = Waiting.NoteText
+                    speaker.say("چه چیزی یادداشت کنم؟")
+                } else {
+                    saveNote(command.text)
+                }
+            Command.ReadNotes -> {
+                val list = notes.all().takeLast(5)
+                speaker.say(
+                    if (list.isEmpty()) "هنوز یادداشتی ندارید."
+                    else list.joinToString(". ", "یادداشت‌های شما: ", "."))
+            }
+            Command.ClearNotes -> {
+                waiting = Waiting.ConfirmClear
+                speaker.say("همهٔ یادداشت‌ها پاک شود؟ بگویید بله یا نه.")
+            }
+            is Command.Reminder -> remind(command)
             Command.Unknown -> speaker.say("متوجه نشدم. دوباره بگویید.")
         }
     }
+
+    // برنامهٔ موسیقی گوشی؛ اگر باز نشد، خود آوا آهنگ پخش می‌کند
+    private fun playMusic() {
+        device.stopMusic()
+        if (!openMusicApp() && !device.playMusic()) {
+            speaker.say("آهنگی در گوشی پیدا نکردم.")
+        }
+    }
+
+    private fun openMusicApp(): Boolean {
+        val visible = screen ?: return false
+        val intent = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_MUSIC)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (intent.resolveActivity(packageManager) == null) return false
+        device.stopMusic()
+        visible.open(intent)
+        // کمی صبر تا برنامه باز شود، بعد دکمهٔ پخش
+        Handler(Looper.getMainLooper()).postDelayed(
+            { device.mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY) }, 2500)
+        return true
+    }
+
+    private fun saveNote(text: String) {
+        notes.add(text)
+        speaker.say("یادداشت شد.")
+    }
+
+    private fun openApp(name: String) {
+        val intent = Apps.find(this, name)
+        if (intent == null) {
+            speaker.say("برنامه‌ای به نام $name پیدا نکردم.")
+        } else {
+            open(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), "باز می‌کنم.")
+        }
+    }
+
+    private fun remind(command: Command.Reminder) {
+        val message = command.message.ifBlank { "وقت یادآوری است" }
+        val minutes = command.minutes
+        val hour = command.hour
+        val now = System.currentTimeMillis()
+        when {
+            minutes != null && minutes > 0 -> {
+                Reminders.schedule(this, now + minutes * 60_000L, message)
+                speaker.say("باشه. $minutes دقیقهٔ دیگر یادتان می‌اندازم.")
+            }
+            hour != null -> {
+                val target = Calendar.getInstance().apply {
+                    set(Calendar.HOUR_OF_DAY, hour)
+                    set(Calendar.MINUTE, command.minute)
+                    set(Calendar.SECOND, 0)
+                }
+                // «ساعت هشت» یعنی اولین هشت پیش رو، صبح یا شب
+                val step = if (hour in 1..12) 12 else 24
+                while (target.timeInMillis <= now) target.add(Calendar.HOUR_OF_DAY, step)
+                Reminders.schedule(this, target.timeInMillis, message)
+                val h = target.get(Calendar.HOUR_OF_DAY)
+                val extra = if (command.minute > 0) " و ${command.minute} دقیقه" else ""
+                speaker.say("باشه. ساعت $h$extra یادتان می‌اندازم.")
+            }
+            else -> {
+                waiting = Waiting.ReminderTime(command.message)
+                speaker.say("چه وقت؟ مثلاً بگویید ده دقیقه دیگر.")
+            }
+        }
+    }
+
+    fun announce(text: String) = speaker.say(text)
 
     private fun withContact(name: String, work: (Contact) -> Unit) {
         if (name.isBlank()) {
@@ -296,13 +414,29 @@ class AvaService : Service() {
 
     private fun answer(state: Waiting, text: String, words: List<String>) {
         // در متن پیامک «نه» جزو متن است؛ فقط «لغو» به‌تنهایی لغو می‌کند
-        val cancel = if (state is Waiting.SmsText) text.trim() == "لغو"
+        val cancel = if (state is Waiting.SmsText || state == Waiting.NoteText) text.trim() == "لغو"
             else words.any { it == "لغو" || it == "نه" || it == "نخیر" }
         if (cancel) {
             speaker.say("لغو شد.")
             return
         }
         when (state) {
+            Waiting.NoteText -> saveNote(text)
+            Waiting.ConfirmClear ->
+                if (words.any { it == "بله" || it == "آره" || it == "اره" }) {
+                    notes.clear()
+                    speaker.say("پاک شد.")
+                } else {
+                    speaker.say("پاک نشد.")
+                }
+            is Waiting.ReminderTime -> {
+                val reply = AvaBrain.parse("یادم بنداز $text")
+                if (reply is Command.Reminder && (reply.minutes != null || reply.hour != null)) {
+                    remind(reply.copy(message = state.message))
+                } else {
+                    speaker.say("زمان را متوجه نشدم. دوباره فرمان را بگویید.")
+                }
+            }
             is Waiting.ConfirmCall ->
                 if (words.any { it == "بله" || it == "آره" || it == "اره" }) {
                     open(Intent(Intent.ACTION_CALL, Uri.fromParts("tel", state.contact.number, null)),
@@ -361,6 +495,7 @@ class AvaService : Service() {
             .build()
 
     override fun onDestroy() {
+        instance = null
         running = false
         worker?.join(1500)
         device.stopMusic()
