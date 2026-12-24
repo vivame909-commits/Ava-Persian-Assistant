@@ -4,6 +4,8 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
@@ -14,62 +16,154 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 
-class MainActivity : Activity() {
+private class Theme(val name: String, val background: Int, val card: Int, val text: Int, val accent: Int)
+
+class MainActivity : Activity(), AvaScreen {
+    private val themes = listOf(
+        Theme("شب", 0xFF0F172A.toInt(), 0xFF1E293B.toInt(), 0xFFF1F5F9.toInt(), 0xFF3B82F6.toInt()),
+        Theme("روشن", 0xFFF8FAFC.toInt(), 0xFFFFFFFF.toInt(), 0xFF0F172A.toInt(), 0xFF2563EB.toInt()),
+        Theme("بنفش", 0xFF1E1033.toInt(), 0xFF2E1A4D.toInt(), 0xFFF5F3FF.toInt(), 0xFFA855F7.toInt()),
+        Theme("جنگل", 0xFF052E2B.toInt(), 0xFF0B4A43.toInt(), 0xFFECFDF5.toInt(), 0xFF10B981.toInt()),
+        Theme("گل‌بهی", 0xFFFFF1F2.toInt(), 0xFFFFFFFF.toInt(), 0xFF4C0519.toInt(), 0xFFF43F5E.toInt())
+    )
+    private lateinit var theme: Theme
     private lateinit var status: TextView
+    private lateinit var heard: TextView
+    private lateinit var mic: MicView
+
+    private val dp get() = resources.displayMetrics.density
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val saved = getPreferences(MODE_PRIVATE).getInt("theme", 0)
+        theme = themes[saved.coerceIn(themes.indices)]
+        build()
+        if (savedInstanceState == null) askPermissions()
+    }
+
+    private fun rounded(color: Int) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = 18 * dp
+    }
+
+    private fun build() {
+        val pad = (16 * dp).toInt()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
-            setPadding(48, 96, 48, 48)
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(pad, pad * 3, pad, pad)
+        }
+        fun add(view: View, height: Int = -2) {
+            val params = LinearLayout.LayoutParams(-1, height)
+            params.setMargins(0, pad / 2, 0, 0)
+            root.addView(view, params)
         }
         fun label(value: String, size: Float) = TextView(this).apply {
             text = value
             textSize = size
             gravity = Gravity.CENTER
-            setPadding(0, 16, 0, 16)
-            root.addView(this)
+            setTextColor(theme.text)
         }
-        fun button(value: String, click: () -> Unit) = Button(this).apply {
+        fun button(value: String, color: Int, textColor: Int, click: () -> Unit) = Button(this).apply {
             text = value
+            isAllCaps = false
+            background = rounded(color)
+            setTextColor(textColor)
             setOnClickListener { click() }
-            root.addView(this)
         }
 
-        label("آوا", 36f)
-        status = label("برای شروع دکمهٔ روشن کردن را بزنید.", 16f)
-        button("روشن کردن آوا") { send(AvaService.ACTION_START) }
-        button("🎤 صحبت کن") { send(AvaService.ACTION_LISTEN) }
-        button("خاموش کردن") {
-            stopService(Intent(this, AvaService::class.java))
-            status.text = "آوا خاموش شد."
+        add(label("آوا", 34f))
+        status = label("برای شروع روی میکروفن بزنید", 16f)
+        add(status)
+        mic = MicView(this).apply {
+            accent = theme.accent
+            contentDescription = "صحبت کن"
+            setOnClickListener { send(AvaService.ACTION_LISTEN) }
         }
+        add(mic, (230 * dp).toInt())
+        heard = label("", 20f).apply {
+            background = rounded(theme.card)
+            setPadding(pad, pad, pad, pad)
+            text = "مثال: ساعت چنده"
+        }
+        add(heard)
+
         val input = EditText(this).apply {
-            hint = "متنی بنویسید تا آوا بخواند"
-            root.addView(this)
+            hint = "فرمان یا متن بنویسید"
+            setTextColor(theme.text)
+            setHintTextColor(theme.text and 0x00FFFFFF or 0x88000000.toInt())
+            background = rounded(theme.card)
+            setPadding(pad, pad, pad, pad)
         }
-        button("بخوان") { send(AvaService.ACTION_SAY, input.text.toString()) }
-        label("فرمان‌ها: سلام، ساعت، تاریخ، ضبط کن، توقف، پخش، خداحافظ\n" +
-            "مثال: «آوا، ساعت چنده»", 15f)
+        add(input)
+        add(button("اجرای فرمان", theme.accent, Color.WHITE) {
+            send(AvaService.ACTION_COMMAND, input.text.toString())
+        })
+        add(button("خواندن متن", theme.card, theme.text) {
+            send(AvaService.ACTION_SAY, input.text.toString())
+        })
+        add(button("خاموش کردن آوا", theme.card, theme.text) {
+            stopService(Intent(this, AvaService::class.java))
+            status.text = "آوا خاموش شد"
+            mic.update(0f, false)
+        })
 
-        setContentView(ScrollView(this).apply { addView(root) })
-        askPermissions()
+        add(label("پوسته", 15f))
+        val row = LinearLayout(this)
+        themes.forEachIndexed { index, item ->
+            val choice = button(item.name, item.accent, Color.WHITE) {
+                getPreferences(MODE_PRIVATE).edit().putInt("theme", index).apply()
+                theme = item
+                build()
+            }
+            val params = LinearLayout.LayoutParams(0, -2, 1f)
+            params.setMargins(4, 0, 4, 0)
+            row.addView(choice, params)
+        }
+        add(row)
+        add(label("فرمان‌ها: ساعت، تاریخ، موسیقی پخش کن، آهنگ بعدی، قطع، زنگ بزن به ...، " +
+            "پیامک به ...، ضبط کن، پخش، چراغ روشن، باتری، صدا بلند", 14f))
+
+        window.statusBarColor = theme.background
+        window.navigationBarColor = theme.background
+        val light = Color.luminance(theme.background) > 0.5f
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = if (light) View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR else 0
+        setContentView(ScrollView(this).apply {
+            setBackgroundColor(theme.background)
+            isFillViewport = true
+            addView(root)
+        })
     }
 
     override fun onStart() {
         super.onStart()
-        AvaService.onStatus = { message -> runOnUiThread { status.text = message } }
+        AvaService.screen = this
     }
 
     override fun onStop() {
-        AvaService.onStatus = null
+        AvaService.screen = null
         super.onStop()
+    }
+
+    override fun status(message: String) = runOnUiThread { status.text = message }
+
+    override fun heard(text: String) = runOnUiThread { heard.text = text }
+
+    override fun level(value: Float, listening: Boolean) = runOnUiThread { mic.update(value, listening) }
+
+    override fun open(intent: Intent) = runOnUiThread {
+        try {
+            startActivity(intent)
+        } catch (e: Exception) {
+            status.text = "باز نشد: ${e.message}"
+        }
     }
 
     private fun send(action: String, text: String? = null) {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            status.text = "اول اجازهٔ میکروفن را بدهید."
+            status.text = "اول اجازهٔ میکروفن را بدهید"
             askPermissions()
             return
         }
@@ -81,8 +175,17 @@ class MainActivity : Activity() {
     }
 
     private fun askPermissions() {
-        val wanted = mutableListOf(Manifest.permission.RECORD_AUDIO)
-        if (Build.VERSION.SDK_INT >= 33) wanted.add(Manifest.permission.POST_NOTIFICATIONS)
+        val wanted = mutableListOf(
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.READ_CONTACTS,
+            Manifest.permission.CALL_PHONE
+        )
+        if (Build.VERSION.SDK_INT >= 33) {
+            wanted.add(Manifest.permission.POST_NOTIFICATIONS)
+            wanted.add(Manifest.permission.READ_MEDIA_AUDIO)
+        } else {
+            wanted.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
         requestPermissions(wanted.toTypedArray(), 1)
     }
 }

@@ -20,13 +20,16 @@ class Speaker(private val context: Context) {
 
     val busy: Boolean get() = pending.get() > 0
 
+    /** مدل صدا از همان ابتدا بار می‌شود تا اولین جواب دیر نشود. */
+    fun preload() = enqueue { if (tts == null) tts = load() }
+
     fun say(text: String) = enqueue {
         val engine = tts ?: load().also { tts = it }
         // بعد از هر جمله مکث کوتاهی می‌گذاریم
         for (sentence in text.split(Regex("(?<=[.!?؟،؛])\\s+")).filter { it.isNotBlank() }) {
             val audio = engine.generate(sentence)
             play(audio.samples, audio.sampleRate)
-            Thread.sleep(if (sentence.last() in "،؛") 150L else 350L)
+            Thread.sleep(if (sentence.last() in "،؛") 100L else 200L)
         }
     }
 
@@ -76,7 +79,7 @@ class Speaker(private val context: Context) {
             tokens = "$dir/tokens.txt",
             dataDir = "$dir/espeak-ng-data"
         )
-        val model = OfflineTtsModelConfig(vits = vits, numThreads = 2)
+        val model = OfflineTtsModelConfig(vits = vits, numThreads = 4)
         return OfflineTts(config = OfflineTtsConfig(model = model))
     }
 

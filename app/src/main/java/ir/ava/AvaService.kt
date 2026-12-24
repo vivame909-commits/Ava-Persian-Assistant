@@ -9,6 +9,7 @@ import android.content.pm.ServiceInfo
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -20,34 +21,58 @@ import org.vosk.Recognizer
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentLinkedQueue
+
+/** صفحهٔ برنامه، وقتی روی صفحه دیده می‌شود. */
+interface AvaScreen {
+    fun status(message: String)
+    fun heard(text: String)
+    fun level(value: Float, listening: Boolean)
+    fun open(intent: Intent)
+}
 
 class AvaService : Service() {
     companion object {
         const val ACTION_START = "ir.ava.START"
         const val ACTION_LISTEN = "ir.ava.LISTEN"
         const val ACTION_SAY = "ir.ava.SAY"
+        const val ACTION_COMMAND = "ir.ava.COMMAND"
         const val EXTRA_TEXT = "text"
         private const val CHANNEL = "ava"
         private const val RATE = 16000
+        private const val WINDOW = 12000L
+        private val NAMES = setOf("آوا", "اوا", "آوای")
 
         @Volatile
-        var onStatus: ((String) -> Unit)? = null
+        var screen: AvaScreen? = null
+    }
+
+    /** گفتگوی دو مرحله‌ای: تأیید تماس یا گرفتن متن پیامک. */
+    private sealed class Waiting {
+        data class ConfirmCall(val contact: Contact) : Waiting()
+        data class SmsText(val contact: Contact) : Waiting()
     }
 
     @Volatile private var running = false
     @Volatile private var listenUntil = 0L
+    @Volatile private var listenRequested = false
+    private val typed = ConcurrentLinkedQueue<String>()
     private var worker: Thread? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private lateinit var speaker: Speaker
+    private lateinit var device: Device
 
-    // فقط رشتهٔ شنیدن از این متغیر استفاده می‌کند
+    // فقط رشتهٔ شنیدن از این‌ها استفاده می‌کند
     private var wav: WavWriter? = null
+    private var waiting: Waiting? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         speaker = Speaker(applicationContext)
+        device = Device(applicationContext)
+        speaker.preload()
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "آوا", NotificationManager.IMPORTANCE_LOW)
         )
@@ -67,12 +92,11 @@ class AvaService : Service() {
                 .also { it.acquire(4 * 60 * 60 * 1000L) }
             worker = Thread({ listen() }, "ava-listen").also { it.start() }
         }
+        val text = intent?.getStringExtra(EXTRA_TEXT)
         when (intent?.action) {
-            ACTION_LISTEN -> {
-                listenUntil = SystemClock.elapsedRealtime() + 15000
-                status("بگویید، گوش می‌دهم")
-            }
-            ACTION_SAY -> intent.getStringExtra(EXTRA_TEXT)?.let { speaker.say(it) }
+            ACTION_LISTEN -> listenRequested = true
+            ACTION_SAY -> if (!text.isNullOrBlank()) speaker.say(text)
+            ACTION_COMMAND -> if (!text.isNullOrBlank()) typed.add(text)
         }
         return START_NOT_STICKY
     }
@@ -82,7 +106,7 @@ class AvaService : Service() {
         var recognizer: Recognizer? = null
         var mic: AudioRecord? = null
         try {
-            status("در حال آماده‌سازی. بار اول کمی طول می‌کشد.")
+            status("در حال آماده‌سازی...")
             model = Model(Assets.install(applicationContext, "stt").absolutePath)
             recognizer = Recognizer(model, RATE.toFloat())
             val size = maxOf(AudioRecord.getMinBufferSize(
@@ -91,51 +115,58 @@ class AvaService : Service() {
                 AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, size)
             check(mic.state == AudioRecord.STATE_INITIALIZED) { "میکروفن آماده نشد" }
             mic.startRecording()
-            status("آماده‌ام. بگویید: آوا، ساعت چنده")
+            status("آماده‌ام")
             val buffer = ByteArray(4096)
             var muted = false
-            var blocks = 0
-            var peak = 0
-            var lastHeard = "هیچ"
-            // آیا جمله‌ای که الان گفته می‌شود بعد از زدن «صحبت کن» شروع شده است؟
+            var last = ""
+            var stable = 0
             var inWindow = false
             while (running) {
                 val count = mic.read(buffer, 0, buffer.size)
                 check(count >= 0) { "خطای میکروفن: $count" }
-                // وقتی آوا حرف می‌زند، صدای خودش را نشنود و ضبط نکند
+                if (listenRequested) {
+                    listenRequested = false
+                    listenUntil = SystemClock.elapsedRealtime() + WINDOW
+                    recognizer.reset()
+                    device.duck(true)
+                    status("بگویید، گوش می‌دهم")
+                }
+                typed.poll()?.let { safely { execute(it) } }
+                // وقتی آوا حرف می‌زند، صدای خودش را نشنود
                 if (speaker.busy) {
                     muted = true
+                    screen?.level(0.6f, false)
                     continue
                 }
                 if (muted) {
-                    recognizer.reset()
                     muted = false
-                    if (listenUntil > 0) listenUntil = SystemClock.elapsedRealtime() + 15000
+                    recognizer.reset()
+                    if (waiting != null) listenUntil = SystemClock.elapsedRealtime() + WINDOW
                 }
+                val listening = SystemClock.elapsedRealtime() < listenUntil
+                device.duck(listening)
+                if (!listening && !inWindow) waiting = null
                 wav?.write(buffer, count)
-                // بلندی صدای میکروفن، برای پیدا کردن مشکل
-                for (i in 0 until count - 1 step 2) {
-                    val sample = (buffer[i + 1].toInt() shl 8) or (buffer[i].toInt() and 0xff)
-                    peak = maxOf(peak, kotlin.math.abs(sample))
-                }
+                screen?.level(loudness(buffer, count), listening)
+
                 if (recognizer.acceptWaveForm(buffer, count)) {
-                    val heard = JSONObject(recognizer.result).optString("text")
-                    if (heard.isNotBlank()) {
-                        lastHeard = heard
-                        status("شنیدم: $heard")
-                        handle(heard, inWindow)
-                    }
+                    val text = JSONObject(recognizer.result).optString("text")
+                    if (text.isNotBlank()) safely { hear(text, inWindow) }
                     inWindow = false
+                    last = ""
                 } else {
                     val partial = JSONObject(recognizer.partialResult).optString("partial")
-                    if (partial.isNotBlank() && SystemClock.elapsedRealtime() < listenUntil) {
-                        inWindow = true
-                    }
-                    if (++blocks >= 8) {
-                        val now = partial.ifBlank { lastHeard }
-                        status("میکروفن: ${peak * 100 / 32768}٪ | شنیده: $now")
-                        blocks = 0
-                        peak = 0
+                    if (partial.isBlank()) continue
+                    if (listening) inWindow = true
+                    screen?.heard(partial)
+                    stable = if (partial == last) stable + 1 else 0
+                    last = partial
+                    // پاسخ سریع‌تر: فرمان کامل که عوض نمی‌شود، منتظر سکوت طولانی نمی‌ماند
+                    if (stable >= 4 && waiting == null && isQuick(partial, inWindow)) {
+                        recognizer.reset()
+                        safely { hear(partial, inWindow) }
+                        inWindow = false
+                        last = ""
                     }
                 }
             }
@@ -151,50 +182,162 @@ class AvaService : Service() {
         }
     }
 
-    private fun handle(heard: String, inWindow: Boolean) {
-        val text = AvaBrain.normalize(heard)
-        if (text.isEmpty()) return
-        val words = text.split(" ")
-        val names = setOf("آوا", "اوا", "آوای")
-        val woke = words.any { it in names }
+    private fun safely(work: () -> Unit) {
+        try {
+            work()
+        } catch (e: SecurityException) {
+            speaker.say("اجازهٔ این کار داده نشده است.")
+        } catch (e: Exception) {
+            Log.e("Ava", "command failed", e)
+            speaker.say("این کار انجام نشد.")
+        }
+    }
+
+    private fun loudness(buffer: ByteArray, count: Int): Float {
+        var peak = 0
+        for (i in 0 until count - 1 step 2) {
+            val sample = (buffer[i + 1].toInt() shl 8) or (buffer[i].toInt() and 0xff)
+            peak = maxOf(peak, kotlin.math.abs(sample))
+        }
+        return (peak / 12000f).coerceAtMost(1f)
+    }
+
+    private fun isQuick(text: String, inWindow: Boolean): Boolean {
+        val words = AvaBrain.normalize(text).split(" ")
+        if (!inWindow && words.none { it in NAMES }) return false
+        val command = AvaBrain.parse(words.filter { it !in NAMES }.joinToString(" "))
+        // فرمان‌هایی که ممکن است ادامه داشته باشند، منتظر سکوت می‌مانند
+        return command != Command.Unknown && command != Command.PlayLast &&
+            command !is Command.Call && command !is Command.Sms
+    }
+
+    private fun hear(heard: String, inWindow: Boolean) {
+        screen?.heard(heard)
+        val words = AvaBrain.normalize(heard).split(" ")
+        val woke = words.any { it in NAMES }
         val pushed = inWindow || SystemClock.elapsedRealtime() < listenUntil
         if (!woke && !pushed) return
-        val command = words.filter { it !in names }.joinToString(" ")
-        // هنگام ضبط، فقط فرمان توقف پذیرفته می‌شود
-        if (wav != null && !("توقف" in words || "تمام" in words)) return
-        if (command.isEmpty()) {
-            listenUntil = SystemClock.elapsedRealtime() + 15000
+        val command = words.filter { it !in NAMES }.joinToString(" ")
+        if (command.isBlank()) {
+            listenUntil = SystemClock.elapsedRealtime() + WINDOW
             speaker.say("بله؟")
             return
         }
         listenUntil = 0
-        val reply = AvaBrain.reply(command)
-        when (reply.action) {
-            Action.START_RECORDING -> {
-                speaker.say(reply.speech)
+        execute(command)
+    }
+
+    private fun execute(text: String) {
+        screen?.heard(text)
+        val words = AvaBrain.normalize(text).split(" ")
+        // هنگام ضبط، فقط فرمان توقف پذیرفته می‌شود
+        wav?.let {
+            if (words.any { w -> w == "توقف" || w == "تمام" }) {
+                it.close()
+                wav = null
+                speaker.say("ضبط تمام شد.")
+            }
+            return
+        }
+        waiting?.let {
+            waiting = null
+            answer(it, text, words)
+            return
+        }
+        when (val command = AvaBrain.parse(text)) {
+            Command.Time -> speaker.say(AvaBrain.time())
+            Command.Date -> speaker.say(AvaBrain.date())
+            Command.Hello -> speaker.say("سلام. من آوا هستم. چه کمکی از من برمی‌آید؟")
+            Command.Bye -> speaker.say("خداحافظ. روز خوبی داشته باشید.")
+            Command.Help -> speaker.say(
+                "می‌توانم ساعت و تاریخ بگویم، موسیقی پخش کنم، تماس بگیرم، " +
+                    "پیامک بنویسم، صدا ضبط کنم و چراغ قوه را روشن کنم.")
+            Command.Battery -> speaker.say("باتری ${device.battery()} درصد است.")
+            is Command.Torch -> speaker.say(
+                if (!device.torch(command.on)) "این گوشی چراغ قوه ندارد."
+                else if (command.on) "چراغ روشن شد." else "چراغ خاموش شد.")
+            is Command.Volume -> device.volume(command.up)
+            Command.PlayMusic ->
+                if (!device.playMusic()) speaker.say("آهنگی در گوشی پیدا نکردم.")
+            Command.NextMusic -> device.nextSong()
+            Command.Stop ->
+                if (device.musicPlaying) device.stopMusic() else speaker.say("چشم.")
+            Command.Record -> {
+                device.stopMusic()
+                speaker.say("ضبط را شروع می‌کنم.")
                 wav = WavWriter(File(recordings(), "${System.currentTimeMillis()}.wav"), RATE)
             }
-            Action.STOP_RECORDING -> {
-                val wasRecording = wav != null
-                wav?.close()
-                wav = null
-                speaker.say(if (wasRecording) reply.speech else "چیزی ضبط نمی‌شد.")
+            Command.PlayLast -> playLast()
+            is Command.Call -> withContact(command.name) {
+                waiting = Waiting.ConfirmCall(it)
+                speaker.say("به ${it.name} زنگ بزنم؟ بگویید بله یا نه.")
             }
-            Action.PLAY_LAST -> playLast(reply.speech)
-            Action.NONE -> speaker.say(reply.speech)
+            is Command.Sms -> withContact(command.name) {
+                waiting = Waiting.SmsText(it)
+                speaker.say("متن پیامک برای ${it.name} را بگویید.")
+            }
+            Command.Unknown -> speaker.say("متوجه نشدم. دوباره بگویید.")
+        }
+    }
+
+    private fun withContact(name: String, work: (Contact) -> Unit) {
+        if (name.isBlank()) {
+            speaker.say("نام مخاطب را هم بگویید.")
+            return
+        }
+        val contact = device.findContact(name)
+        if (contact == null) {
+            speaker.say("مخاطبی به نام $name پیدا نکردم.")
+        } else {
+            device.stopMusic()
+            work(contact)
+        }
+    }
+
+    private fun answer(state: Waiting, text: String, words: List<String>) {
+        // در متن پیامک «نه» جزو متن است؛ فقط «لغو» به‌تنهایی لغو می‌کند
+        val cancel = if (state is Waiting.SmsText) text.trim() == "لغو"
+            else words.any { it == "لغو" || it == "نه" || it == "نخیر" }
+        if (cancel) {
+            speaker.say("لغو شد.")
+            return
+        }
+        when (state) {
+            is Waiting.ConfirmCall ->
+                if (words.any { it == "بله" || it == "آره" || it == "اره" }) {
+                    open(Intent(Intent.ACTION_CALL, Uri.fromParts("tel", state.contact.number, null)),
+                        "تماس می‌گیرم.")
+                } else {
+                    speaker.say("تماس گرفته نشد.")
+                }
+            // پیامک در برنامهٔ پیامک باز می‌شود و ارسال آن با خود کاربر است
+            is Waiting.SmsText -> open(
+                Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", state.contact.number, null))
+                    .putExtra("sms_body", text),
+                "پیامک آماده است. بررسی کنید و دکمهٔ ارسال را بزنید.")
+        }
+    }
+
+    // اندروید اجازه نمی‌دهد برنامهٔ پشت صحنه صفحه باز کند
+    private fun open(intent: Intent, message: String) {
+        val visible = screen
+        if (visible == null) {
+            speaker.say("برای این کار، برنامهٔ آوا را روی صفحه باز کنید.")
+        } else {
+            speaker.say(message)
+            visible.open(intent)
         }
     }
 
     private fun recordings(): File =
         File(getExternalFilesDir(null) ?: filesDir, "recordings").apply { mkdirs() }
 
-    private fun playLast(announce: String) {
+    private fun playLast() {
         val last = recordings().listFiles()?.maxByOrNull { it.name }
         if (last == null || last.length() <= 44) {
             speaker.say("هنوز ضبطی ندارید.")
             return
         }
-        speaker.say(announce)
         speaker.enqueue {
             val bytes = last.readBytes()
             val pcm = ByteBuffer.wrap(bytes, 44, bytes.size - 44)
@@ -205,7 +348,7 @@ class AvaService : Service() {
 
     private fun status(message: String) {
         if (!running) return
-        onStatus?.invoke(message)
+        screen?.status(message)
         getSystemService(NotificationManager::class.java).notify(1, notification(message))
     }
 
@@ -220,6 +363,7 @@ class AvaService : Service() {
     override fun onDestroy() {
         running = false
         worker?.join(1500)
+        device.stopMusic()
         speaker.shutdown()
         wakeLock?.let { if (it.isHeld) it.release() }
         getSystemService(NotificationManager::class.java).cancel(1)
