@@ -21,6 +21,21 @@ object Apps {
         "ساعت" to "clock", "فایل" to "files"
     )
 
+    /** برنامهٔ موسیقی گوشی، حتی اگر خودش را «پخش‌کنندهٔ موسیقی» معرفی نکرده باشد. */
+    fun music(context: Context): Intent? {
+        val manager = context.packageManager
+        fun query(category: String) = manager.queryIntentActivities(
+            Intent(Intent.ACTION_MAIN).addCategory(category), 0)
+        val hints = listOf("music", "موسیقی", "آهنگ", "موزیک", "spotify")
+        val found = query(Intent.CATEGORY_APP_MUSIC).firstOrNull()
+            ?: query(Intent.CATEGORY_LAUNCHER).firstOrNull { app ->
+                val label = AvaBrain.normalize(app.loadLabel(manager).toString()).lowercase()
+                val id = app.activityInfo.packageName.lowercase()
+                hints.any { it in label || it in id }
+            }
+        return found?.let { manager.getLaunchIntentForPackage(it.activityInfo.packageName) }
+    }
+
     fun find(context: Context, name: String): Intent? {
         if (name.isBlank()) return null
         val direct = when {

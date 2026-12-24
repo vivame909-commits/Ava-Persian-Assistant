@@ -2,7 +2,9 @@ package ir.ava
 
 import android.app.Notification
 import android.app.NotificationChannel
+import android.app.KeyguardManager
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -16,6 +18,7 @@ import android.os.Looper
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import android.view.KeyEvent
 import org.json.JSONObject
@@ -46,6 +49,8 @@ class AvaService : Service() {
         private const val RATE = 16000
         private const val WINDOW = 12000L
         private val NAMES = setOf("آوا", "اوا", "آوای")
+        // تشخیص گفتار گاهی «آوا» را این‌طور می‌شنود؛ فقط اولِ جمله پذیرفته می‌شوند
+        private val ALIKE = setOf("آبا", "آقا", "اقا", "ابا")
 
         @Volatile
         var screen: AvaScreen? = null
@@ -77,6 +82,8 @@ class AvaService : Service() {
     private var wav: WavWriter? = null
     private var waiting: Waiting? = null
 
+    private val handler = Handler(Looper.getMainLooper())
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -102,7 +109,7 @@ class AvaService : Service() {
             running = true
             wakeLock = getSystemService(PowerManager::class.java)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ava:listen")
-                .also { it.acquire(4 * 60 * 60 * 1000L) }
+                .also { it.acquire() }
             worker = Thread({ listen() }, "ava-listen").also { it.start() }
         }
         val text = intent?.getStringExtra(EXTRA_TEXT)
@@ -217,8 +224,8 @@ class AvaService : Service() {
 
     private fun isQuick(text: String, inWindow: Boolean): Boolean {
         val words = AvaBrain.normalize(text).split(" ")
-        if (!inWindow && words.none { it in NAMES }) return false
-        val command = AvaBrain.parse(words.filter { it !in NAMES }.joinToString(" "))
+        if (!inWindow && !named(words) && !alwaysListening()) return false
+        val command = AvaBrain.parse(withoutName(words))
         // فرمان‌هایی که ممکن است ادامه داشته باشند، منتظر سکوت می‌مانند
         return command != Command.Unknown && command != Command.PlayLast &&
             command !is Command.Call && command !is Command.Sms &&
@@ -229,10 +236,15 @@ class AvaService : Service() {
     private fun hear(heard: String, inWindow: Boolean) {
         screen?.heard(heard)
         val words = AvaBrain.normalize(heard).split(" ")
-        val woke = words.any { it in NAMES }
+        val woke = named(words)
         val pushed = inWindow || SystemClock.elapsedRealtime() < listenUntil
-        if (!woke && !pushed) return
-        val command = words.filter { it !in NAMES }.joinToString(" ")
+        val command = withoutName(words)
+        if (!woke && !pushed) {
+            // حالت «بدون اسم»: فقط فرمان‌های کوتاه و شناخته‌شده اجرا می‌شوند
+            val known = words.size <= 8 && AvaBrain.parse(command) != Command.Unknown
+            val busy = device.musicPlaying || device.otherMusicPlaying
+            if (!known || busy || !alwaysListening()) return
+        }
         if (command.isBlank()) {
             listenUntil = SystemClock.elapsedRealtime() + WINDOW
             speaker.say("بله؟")
@@ -242,7 +254,19 @@ class AvaService : Service() {
         execute(command)
     }
 
+    private fun named(words: List<String>) =
+        words.any { it in NAMES } || words.firstOrNull() in ALIKE
+
+    private fun withoutName(words: List<String>) = words
+        .filterIndexed { i, w -> w !in NAMES && !(i == 0 && w in ALIKE) }
+        .joinToString(" ")
+
+    private fun alwaysListening() =
+        getSharedPreferences("ava", MODE_PRIVATE).getBoolean("always", false)
+
     private fun execute(text: String) {
+        val next = AvaBrain.parse(AvaBrain.normalize(text))
+        if (next == Command.Stop || next == Command.PauseMusic) handler.removeCallbacksAndMessages(null)
         screen?.heard(text)
         val words = AvaBrain.normalize(text).split(" ")
         // هنگام ضبط، فقط فرمان توقف پذیرفته می‌شود
@@ -274,7 +298,7 @@ class AvaService : Service() {
             is Command.Volume -> device.volume(command.up)
             Command.PlayMusic -> playMusic()
             Command.OpenMusic -> if (!openMusicApp()) {
-                speaker.say("برنامهٔ موسیقی باز نشد. برنامهٔ آوا را روی صفحه باز کنید.")
+                speaker.say("برنامهٔ موسیقی را نتوانستم باز کنم.")
             }
             Command.NextMusic ->
                 if (device.musicPlaying) device.nextSong()
@@ -330,25 +354,41 @@ class AvaService : Service() {
         }
     }
 
-    // برنامهٔ موسیقی گوشی؛ اگر باز نشد، خود آوا آهنگ پخش می‌کند
+    // اگر برنامهٔ موسیقی پخش را شروع نکند، خود آوا آهنگ پخش می‌کند
+    private val fallback = Runnable {
+        if (!device.otherMusicPlaying) safely { playOwn() }
+    }
+
+    private fun playOwn() {
+        if (!device.playMusic()) speaker.say("آهنگی در گوشی پیدا نکردم.")
+    }
+
     private fun playMusic() {
-        device.stopMusic()
-        if (!openMusicApp() && !device.playMusic()) {
-            speaker.say("آهنگی در گوشی پیدا نکردم.")
-        }
+        handler.removeCallbacksAndMessages(null)
+        if (openMusicApp()) handler.postDelayed(fallback, 7000) else playOwn()
     }
 
     private fun openMusicApp(): Boolean {
-        val visible = screen ?: return false
-        val intent = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_MUSIC)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (intent.resolveActivity(packageManager) == null) return false
+        if (locked()) return false
+        val intent = Apps.music(this) ?: return false
         device.stopMusic()
-        visible.open(intent)
+        if (!launch(intent)) return false
         // کمی صبر تا برنامه باز شود، بعد دکمهٔ پخش
-        Handler(Looper.getMainLooper()).postDelayed(
-            { device.mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY) }, 2500)
+        handler.postDelayed({ device.mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY) }, 2500)
         return true
+    }
+
+    private fun locked() = getSystemService(KeyguardManager::class.java).isKeyguardLocked
+
+    /** از پشت صحنه فقط با مجوز «نمایش روی برنامه‌های دیگر» می‌شود صفحه باز کرد. */
+    private fun launch(intent: Intent): Boolean {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val visible = screen
+        return when {
+            visible != null -> { visible.open(intent); true }
+            Settings.canDrawOverlays(this) -> { startActivity(intent); true }
+            else -> false
+        }
     }
 
     private fun saveNote(text: String) {
@@ -361,7 +401,7 @@ class AvaService : Service() {
         if (intent == null) {
             speaker.say("برنامه‌ای به نام $name پیدا نکردم.")
         } else {
-            open(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), "باز می‌کنم.")
+            open(intent, "باز می‌کنم.")
         }
     }
 
@@ -452,14 +492,11 @@ class AvaService : Service() {
         }
     }
 
-    // اندروید اجازه نمی‌دهد برنامهٔ پشت صحنه صفحه باز کند
     private fun open(intent: Intent, message: String) {
-        val visible = screen
-        if (visible == null) {
-            speaker.say("برای این کار، برنامهٔ آوا را روی صفحه باز کنید.")
+        if (!launch(intent)) {
+            speaker.say("برای این کار، در برنامهٔ آوا اجازهٔ نمایش روی برنامه‌ها را روشن کنید.")
         } else {
-            speaker.say(message)
-            visible.open(intent)
+            speaker.say(if (locked()) "قفل گوشی را باز کنید." else message)
         }
     }
 
@@ -492,9 +529,20 @@ class AvaService : Service() {
             .setContentText(message)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            // دکمهٔ صحبت روی اعلان، حتی روی صفحهٔ قفل
+            .addAction(
+                Notification.Action.Builder(
+                    null as android.graphics.drawable.Icon?, "🎤 صحبت کن",
+                    PendingIntent.getService(
+                        this, 1, Intent(this, AvaService::class.java).setAction(ACTION_LISTEN),
+                        PendingIntent.FLAG_IMMUTABLE)
+                ).build()
+            )
             .build()
 
     override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
         instance = null
         running = false
         worker?.join(1500)

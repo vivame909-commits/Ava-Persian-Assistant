@@ -163,13 +163,37 @@ object AvaBrain {
         return if (minute == 0) "ساعت $hour است." else "ساعت $hour و $minute دقیقه است."
     }
 
+    /** تاریخ با مکث بین روز، ماه و سال، و عددها به حروف تا واضح خوانده شود. */
     fun date(): String {
         val now = Calendar.getInstance(ULocale("fa_IR@calendar=persian"))
         val days = listOf("یکشنبه", "دوشنبه", "سه‌شنبه", "چهارشنبه", "پنجشنبه", "جمعه", "شنبه")
         val months = listOf("فروردین", "اردیبهشت", "خرداد", "تیر", "مرداد", "شهریور",
             "مهر", "آبان", "آذر", "دی", "بهمن", "اسفند")
-        return "امروز ${days[now.get(Calendar.DAY_OF_WEEK) - 1]}، " +
-            "${now.get(Calendar.DAY_OF_MONTH)} ${months[now.get(Calendar.MONTH)]} " +
-            "${now.get(Calendar.YEAR)} است."
+        return "امروز، ${days[now.get(Calendar.DAY_OF_WEEK) - 1]} است. " +
+            "${ordinal(now.get(Calendar.DAY_OF_MONTH))}. " +
+            "${months[now.get(Calendar.MONTH)]} ماه. " +
+            "سالِ ${spell(now.get(Calendar.YEAR))}."
+    }
+
+    fun spell(n: Int): String {
+        val small = listOf("صفر", "یک", "دو", "سه", "چهار", "پنج", "شش", "هفت", "هشت", "نه", "ده",
+            "یازده", "دوازده", "سیزده", "چهارده", "پانزده", "شانزده", "هفده", "هجده", "نوزده")
+        val tens = listOf("بیست", "سی", "چهل", "پنجاه", "شصت", "هفتاد", "هشتاد", "نود")
+        val hundreds = listOf("صد", "دویست", "سیصد", "چهارصد", "پانصد", "ششصد", "هفتصد", "هشتصد", "نهصد")
+        fun join(head: String, rest: Int) = if (rest == 0) head else "$head و ${spell(rest)}"
+        return when {
+            n < 20 -> small[n]
+            n < 100 -> join(tens[n / 10 - 2], n % 10)
+            n < 1000 -> join(hundreds[n / 100 - 1], n % 100)
+            else -> join(if (n / 1000 == 1) "هزار" else "${spell(n / 1000)} هزار", n % 1000)
+        }
+    }
+
+    private fun ordinal(day: Int): String = when {
+        day == 1 -> "اولِ"
+        day == 3 -> "سومِ"
+        day == 23 -> "بیست و سومِ"
+        day == 30 -> "سی‌اُمِ"
+        else -> "${spell(day)}ُمِ"
     }
 }

@@ -28,9 +28,18 @@ class Speaker(private val context: Context) {
         // بعد از هر جمله مکث کوتاهی می‌گذاریم
         for (sentence in text.split(Regex("(?<=[.!?؟،؛])\\s+")).filter { it.isNotBlank() }) {
             val audio = engine.generate(sentence)
-            play(audio.samples, audio.sampleRate)
-            Thread.sleep(if (sentence.last() in "،؛") 100L else 200L)
+            play(louder(audio.samples), audio.sampleRate)
+            Thread.sleep(if (sentence.last() in "،؛") 250L else 400L)
         }
+    }
+
+    // صدا را تا بیشترین حد بلند می‌کند؛ tanh جلوی خش‌دار شدن را می‌گیرد
+    private fun louder(samples: FloatArray): FloatArray {
+        val peak = samples.maxOfOrNull { kotlin.math.abs(it) } ?: return samples
+        if (peak < 0.001f) return samples
+        val drive = 2.2f
+        val top = kotlin.math.tanh(drive)
+        return FloatArray(samples.size) { kotlin.math.tanh(samples[it] / peak * drive) / top * 0.98f }
     }
 
     fun play(samples: FloatArray, sampleRate: Int) {
@@ -38,7 +47,7 @@ class Speaker(private val context: Context) {
         val track = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )

@@ -4,6 +4,8 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -11,6 +13,7 @@ import android.os.Bundle
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
+import android.widget.Switch
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -109,6 +112,20 @@ class MainActivity : Activity(), AvaScreen {
             mic.update(0f, false)
         })
 
+        val settings = getSharedPreferences("ava", MODE_PRIVATE)
+        add(Switch(this).apply {
+            text = "اجرای فرمان بدون گفتن «آوا»"
+            setTextColor(theme.text)
+            isChecked = settings.getBoolean("always", false)
+            setOnCheckedChangeListener { _, on -> settings.edit().putBoolean("always", on).apply() }
+        })
+        add(button("اجازهٔ باز کردن برنامه‌ها از پشت صحنه", theme.card, theme.text) {
+            openSettings(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+        })
+        add(button("روشن ماندن هنگام قفل (باتری)", theme.card, theme.text) {
+            openSettings(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+        })
+
         add(label("پوسته", 15f))
         val row = LinearLayout(this)
         themes.forEachIndexed { index, item ->
@@ -172,6 +189,14 @@ class MainActivity : Activity(), AvaScreen {
                 .setAction(action)
                 .putExtra(AvaService.EXTRA_TEXT, text)
         )
+    }
+
+    private fun openSettings(action: String) {
+        try {
+            startActivity(Intent(action, Uri.parse("package:$packageName")))
+        } catch (e: Exception) {
+            status.text = "این تنظیم در گوشی شما باز نشد"
+        }
     }
 
     private fun askPermissions() {
