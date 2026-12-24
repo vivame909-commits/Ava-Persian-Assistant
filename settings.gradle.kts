@@ -12,4 +12,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "AvaPersianAssistant"
-include(":app")
+include(":app", ":data")

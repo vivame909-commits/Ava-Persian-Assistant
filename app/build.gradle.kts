@@ -11,9 +11,23 @@ android {
         applicationId = "ir.ava"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1"
+        // هر ساخت شمارهٔ بالاتری دارد تا روی نسخهٔ قبلی نصب شود
+        versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toInt() ?: 1
+        versionName = "0.2"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+    }
+
+    // امضای ثابت: کلید از بخش Secrets گیت‌هاب می‌آید و در کد نیست
+    signingConfigs {
+        create("ava") {
+            storeFile = file(System.getenv("KEYSTORE_FILE") ?: "missing.jks")
+            storePassword = System.getenv("SIGNING_PASSWORD")
+            keyAlias = "ava"
+            keyPassword = System.getenv("SIGNING_PASSWORD")
+        }
+    }
+    buildTypes {
+        getByName("debug") { signingConfig = signingConfigs.getByName("ava") }
     }
 
     compileOptions {
