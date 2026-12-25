@@ -33,6 +33,7 @@ class MainActivity : Activity(), AvaScreen {
     private lateinit var status: TextView
     private lateinit var heard: TextView
     private lateinit var mic: MicView
+    private var badge: VoiceBadge? = null
 
     private val dp get() = resources.displayMetrics.density
 
@@ -55,7 +56,7 @@ class MainActivity : Activity(), AvaScreen {
             orientation = LinearLayout.VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(pad, pad * 3, pad, pad)
+            setPadding(pad, pad * 2, pad, pad)
         }
         fun add(view: View, height: Int = -2) {
             val params = LinearLayout.LayoutParams(-1, height)
@@ -75,6 +76,18 @@ class MainActivity : Activity(), AvaScreen {
             setTextColor(textColor)
             setOnClickListener { click() }
         }
+
+        val voice = Voices.available(this).let { list ->
+            val selected = Voices.selected(this)
+            list.firstOrNull { it.id == selected.id }
+        }
+        badge = voice?.let {
+            VoiceBadge(this, it.title, theme.accent).apply {
+                setOnClickListener { send(AvaService.ACTION_COMMAND, "صدا را عوض کن") }
+            }
+        }
+        // بالای صفحه، سمت راست
+        badge?.let { root.addView(it, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.RIGHT }) }
 
         add(label("آوا", 34f))
         status = label("برای شروع روی میکروفن بزنید", 16f)
@@ -121,7 +134,7 @@ class MainActivity : Activity(), AvaScreen {
                 if (active) Color.WHITE else theme.text) {
                 Voices.select(this, voice)
                 send(AvaService.ACTION_SAY, "سلام. من با صدای ${voice.title} صحبت می‌کنم.")
-                build()
+                refresh()
             }
             val params = LinearLayout.LayoutParams(0, -2, 1f)
             params.setMargins(4, 0, 4, 0)
@@ -194,6 +207,18 @@ class MainActivity : Activity(), AvaScreen {
     override fun heard(text: String) = runOnUiThread { heard.text = text }
 
     override fun level(value: Float, listening: Boolean) = runOnUiThread { mic.update(value, listening) }
+
+    override fun voiceChanged() = runOnUiThread { refresh() }
+
+    // صفحه از نو ساخته می‌شود ولی نوشته‌ها می‌مانند؛ نشان صدا هم می‌پرد
+    private fun refresh() {
+        val oldStatus = status.text
+        val oldHeard = heard.text
+        build()
+        status.text = oldStatus
+        heard.text = oldHeard
+        badge?.pop()
+    }
 
     override fun open(intent: Intent) = runOnUiThread {
         try {

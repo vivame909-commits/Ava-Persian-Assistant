@@ -36,6 +36,7 @@ interface AvaScreen {
     fun heard(text: String)
     fun level(value: Float, listening: Boolean)
     fun open(intent: Intent)
+    fun voiceChanged()
 }
 
 class AvaService : Service() {
@@ -83,6 +84,8 @@ class AvaService : Service() {
     private var waiting: Waiting? = null
 
     private val handler = Handler(Looper.getMainLooper())
+
+    val speaking: Boolean get() = speaker.busy
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -367,6 +370,7 @@ class AvaService : Service() {
             name == null && list.size < 2 -> speaker.say("صدای دیگری نصب نیست.")
             else -> {
                 Voices.select(this, next)
+                screen?.voiceChanged()
                 speaker.say("سلام. من با صدای ${next.title} صحبت می‌کنم.")
             }
         }
