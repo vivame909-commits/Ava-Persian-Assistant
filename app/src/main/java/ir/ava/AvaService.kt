@@ -407,6 +407,7 @@ class AvaService : Service() {
                 } else {
                     saveNote(command.text)
                 }
+            Command.NoteHelp -> speaker.say("برای ذخیره بگویید: یادداشت کن.")
             Command.ReadNotes -> {
                 val list = notes.all().takeLast(5)
                 speaker.say(

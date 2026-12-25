@@ -75,10 +75,12 @@ class Cards(context: Context) {
             if (d > 9) d - 9 else d
         }.sum() % 10 == 0
 
-        /** چهار رقم چهار رقم خوانده می‌شود، با مکث بین آن‌ها. */
-        fun spoken(number: String): String = number.chunked(4).joinToString("، ") { group ->
-            if (group.startsWith("0")) group.map { AvaBrain.spell(it - '0') }.joinToString(" ")
-            else AvaBrain.spell(group.toInt())
+        /** دو رقم دو رقم خوانده می‌شود؛ بعد از هر چهار رقم مکث بلندتر است. */
+        fun spoken(number: String): String = number.chunked(4).joinToString(". ") { group ->
+            group.chunked(2).joinToString("، ") { pair ->
+                if (pair.startsWith("0")) pair.map { AvaBrain.spell(it - '0') }.joinToString(" ")
+                else AvaBrain.spell(pair.toInt())
+            }
         } + "."
     }
 }

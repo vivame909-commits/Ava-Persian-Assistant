@@ -37,6 +37,7 @@ sealed class Command {
     data class AddNote(val text: String) : Command()
     object ReadNotes : Command()
     object ClearNotes : Command()
+    object NoteHelp : Command()
     /** number: ۱- آخری */
     data class DeleteNote(val number: Int) : Command()
     data class ReadNote(val number: Int) : Command()
@@ -193,6 +194,8 @@ object AvaBrain {
                 return Command.OpenNotes(cards = false)
             }
         }
+        // فقط با «یادداشت کن / بنویس / بردار» ضبط یادداشت شروع می‌شود
+        if (!writing && words.getOrNull(at - 1) != "بنویس") return Command.NoteHelp
         var rest = after
         while (rest.firstOrNull() in setOf("کن", "بردار", "بنویس", "که")) rest = rest.drop(1)
         return Command.AddNote(rest.joinToString(" "))
