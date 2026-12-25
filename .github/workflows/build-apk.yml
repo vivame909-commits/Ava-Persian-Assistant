@@ -43,13 +43,15 @@ jobs:
           mkdir -p app/libs data/src/main/assets
           curl -fL --retry 3 -o app/libs/sherpa-onnx.aar $BASE/v1.13.8/sherpa-onnx-1.13.8.aar
 
-          curl -fL --retry 3 -o voice.tar.bz2 $BASE/tts-models/vits-piper-fa-haaniye_low.tar.bz2
-          tar -xjf voice.tar.bz2
-          mv vits-piper-fa-haaniye_low data/src/main/assets/tts
-
           curl -fL --retry 3 -o stt.zip https://alphacephei.com/vosk/models/vosk-model-small-fa-0.42.zip
           unzip -q stt.zip
           mv vosk-model-small-fa-0.42 data/src/main/assets/stt
+
+          mkdir -p voice/src/haaniye/assets
+          curl -fL --retry 3 -o haaniye.tar.bz2 $BASE/tts-models/vits-piper-fa-haaniye_low.tar.bz2
+          tar -xjf haaniye.tar.bz2
+          mv vits-piper-fa-haaniye_low voice/src/haaniye/assets/voice
+          mv voice/src/haaniye/assets/voice/*.onnx voice/src/haaniye/assets/voice/model.onnx
 
           for pair in amir:amir reza:reza_ibrahim ganji:ganji gyro:gyro; do
             id=${pair%:*}
@@ -77,6 +79,12 @@ jobs:
         with:
           name: Ava-data
           path: data/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ava-voice-haaniye
+          path: voice/build/outputs/apk/haaniye/debug/*.apk
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
