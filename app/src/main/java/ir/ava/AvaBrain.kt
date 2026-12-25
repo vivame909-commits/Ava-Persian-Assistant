@@ -5,7 +5,8 @@ import android.icu.util.ULocale
 
 sealed class Command {
     object Time : Command()
-    object Date : Command()
+    /** offset: ۱ فردا، ۱- دیروز */
+    data class Date(val offset: Int) : Command()
     object Hello : Command()
     object Bye : Command()
     object Help : Command()
@@ -102,7 +103,15 @@ object AvaBrain {
             has("ضبط") -> if (has("پخش")) Command.PlayLast else Command.Record
             has("پخش") -> Command.PlayLast
             has("ساعت") -> Command.Time
-            has("تاریخ", "چندم", "چندمه", "امروز") -> Command.Date
+            has("تاریخ", "چندم", "چندمه", "امروز") ||
+                (has("فردا", "پسفردا", "دیروز", "پریروز") && has("چند", "چنده", "چه", "روزی", "شنبه")) ->
+                Command.Date(when {
+                    has("پسفردا") || (has("پس") && has("فردا")) -> 2
+                    has("فردا") -> 1
+                    has("پریروز") -> -2
+                    has("دیروز") -> -1
+                    else -> 0
+                })
             has("باتری", "شارژ") -> Command.Battery
             has("صدا", "صدات") && has("بلند", "زیاد") -> Command.Volume(true)
             has("صدا", "صدات") && has("کم", "آرام", "یواش") -> Command.Volume(false)
@@ -220,8 +229,9 @@ object AvaBrain {
     }
 
     /** مثلاً «جمعه چهارمِ دی‌ماهِ هزارُ چهارصدُ پنج» */
-    fun date(): String {
+    fun date(offset: Int = 0): String {
         val now = Calendar.getInstance(ULocale("fa_IR@calendar=persian"))
+        now.add(Calendar.DAY_OF_MONTH, offset)
         return dateText(now.get(Calendar.DAY_OF_WEEK) - 1, now.get(Calendar.DAY_OF_MONTH),
             now.get(Calendar.MONTH), now.get(Calendar.YEAR))
     }

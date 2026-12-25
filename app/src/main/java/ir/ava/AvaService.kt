@@ -37,6 +37,7 @@ interface AvaScreen {
     fun level(value: Float, listening: Boolean)
     fun open(intent: Intent)
     fun voiceChanged()
+    fun choicesChanged()
 }
 
 class AvaService : Service() {
@@ -83,7 +84,24 @@ class AvaService : Service() {
 
     // فقط رشتهٔ شنیدن از این‌ها استفاده می‌کند
     private var wav: WavWriter? = null
+    /** گزینه‌های شماره‌دار که روی صفحه دکمه می‌شوند. */
+    @Volatile var options: List<String> = emptyList()
+        private set
+    @Volatile private var choiceUntil = 0L
     @Volatile private var waiting: Waiting? = null
+        set(value) {
+            field = value
+            val next = when (value) {
+                is Waiting.MusicApp -> value.apps.map { it.first }
+                is Waiting.PlaylistChoice -> value.lists.map { it.first }
+                else -> emptyList()
+            }
+            if (next.isNotEmpty()) choiceUntil = SystemClock.elapsedRealtime() + 60_000
+            if (next != options) {
+                options = next
+                screen?.choicesChanged()
+            }
+        }
 
     private val handler = Handler(Looper.getMainLooper())
     private val library by lazy { MusicLibrary(applicationContext) }
@@ -173,7 +191,9 @@ class AvaService : Service() {
                 }
                 val listening = SystemClock.elapsedRealtime() < listenUntil
                 device.duck(listening)
-                if (!listening && !inWindow) waiting = null
+                // برای انتخاب از لیست یک دقیقه فرصت هست، برای بقیه تا پایان مهلت گوش دادن
+                if (!listening && !inWindow &&
+                    (options.isEmpty() || SystemClock.elapsedRealtime() > choiceUntil)) waiting = null
                 wav?.write(buffer, count)
                 screen?.level(loudness(buffer, count), listening)
 
@@ -248,6 +268,18 @@ class AvaService : Service() {
         val woke = named(words)
         val pushed = inWindow || SystemClock.elapsedRealtime() < listenUntil
         val command = withoutName(words)
+        if (options.isNotEmpty()) {
+            // هنگام انتخاب از لیست، «دو» یا «شماره دو» بدون اسم پذیرفته می‌شود
+            if (words.size <= 5 && AvaBrain.choice(command) != null) {
+                listenUntil = 0
+                return execute(command)
+            }
+            if (AvaBrain.parse(command) == Command.Unknown) {
+                screen?.status("شنیدم «$heard». شماره را بگویید یا روی آن بزنید")
+                return
+            }
+            if (woke || pushed) waiting = null
+        }
         if (!woke && !pushed) {
             // حالت «بدون اسم»: فقط فرمان‌های کوتاه و شناخته‌شده اجرا می‌شوند
             val parsed = AvaBrain.parse(command)
@@ -257,7 +289,19 @@ class AvaService : Service() {
                 parsed == Command.NextMusic || parsed == Command.PreviousMusic ||
                 parsed == Command.PauseMusic || parsed == Command.Stop
             val busy = (device.musicPlaying || device.otherMusicPlaying) && !control
-            if (!known || busy || !alwaysListening()) return
+            // دلیل اجرا نشدن روی صفحه نوشته می‌شود
+            val reason = when {
+                !alwaysListening() -> "کلید «بدون گفتن آوا» خاموش است"
+                parsed == Command.Unknown -> "فرمان را نشناختم"
+                words.size > 8 -> "جمله طولانی بود"
+                busy -> "موسیقی یا ویدیو پخش می‌شود؛ اول بگویید «آوا»"
+                else -> null
+            }
+            if (!known || busy || !alwaysListening()) {
+                screen?.status("شنیدم «$heard»: $reason")
+                return
+            }
+            waiting = null
         }
         if (command.isBlank()) {
             listenUntil = SystemClock.elapsedRealtime() + WINDOW
@@ -276,7 +320,7 @@ class AvaService : Service() {
         .joinToString(" ")
 
     private fun alwaysListening() =
-        getSharedPreferences("ava", MODE_PRIVATE).getBoolean("always", true)
+        getSharedPreferences("ava", MODE_PRIVATE).getBoolean("handsfree", true)
 
     private fun execute(text: String) {
         val next = AvaBrain.parse(AvaBrain.normalize(text))
@@ -300,7 +344,7 @@ class AvaService : Service() {
         when (val command = AvaBrain.parse(text)) {
             Command.Time -> speaker.say(AvaBrain.time())
             is Command.ChangeVoice -> changeVoice(command.name)
-            Command.Date -> speaker.say(AvaBrain.date())
+            is Command.Date -> speaker.say(AvaBrain.date(command.offset))
             Command.Hello -> speaker.say("سلام. من آوا هستم. چه کمکی از من برمی‌آید؟")
             Command.Bye -> speaker.say("خداحافظ. روز خوبی داشته باشید.")
             Command.Help -> speaker.say(
@@ -413,14 +457,15 @@ class AvaService : Service() {
             return
         }
         waiting = Waiting.MusicApp(apps, play)
-        ask("کدام برنامه؟", apps.map { it.first })
+        ask("کدام برنامه؟")
     }
 
-    private fun ask(question: String, names: List<String>) {
-        screen?.heard(names.mapIndexed { i, name -> "${i + 1}. $name" }.joinToString("\n"))
-        speaker.say(question + " " + names.mapIndexed { i, name ->
-            "شمارهٔ ${AvaBrain.spell(i + 1)}، $name."
-        }.joinToString(" "))
+    // اسم‌ها خوانده نمی‌شوند؛ لیست روی صفحه می‌آید و آوا زود آمادهٔ شنیدن می‌شود
+    private fun ask(question: String) {
+        val shown = screen != null || launch(Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+        speaker.say(question +
+            if (shown && !locked()) " شماره را بگویید." else " برنامهٔ آوا را باز کنید.")
     }
 
     private fun useMusicApp(app: Pair<String, String>, play: Boolean) {
@@ -454,7 +499,7 @@ class AvaService : Service() {
                     wanted != null -> playList(wanted)
                     else -> {
                         val top = lists.take(8)
-                        ask("کدام پلی‌لیست؟", top.map { it.first })
+                        ask("کدام پلی‌لیست؟")
                         waiting = Waiting.PlaylistChoice(top)
                     }
                 }

@@ -35,6 +35,7 @@ class MainActivity : Activity(), AvaScreen {
     private lateinit var mic: MicView
     private var badge: VoiceBadge? = null
     private var userStopped = false
+    private lateinit var choices: LinearLayout
 
     private val dp get() = resources.displayMetrics.density
 
@@ -105,6 +106,9 @@ class MainActivity : Activity(), AvaScreen {
             text = "مثال: ساعت چنده"
         }
         add(heard)
+        choices = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        add(choices)
+        showChoices()
 
         val input = EditText(this).apply {
             hint = "فرمان یا متن بنویسید"
@@ -151,8 +155,8 @@ class MainActivity : Activity(), AvaScreen {
         add(Switch(this).apply {
             text = "اجرای فرمان بدون گفتن «آوا»"
             setTextColor(theme.text)
-            isChecked = settings.getBoolean("always", true)
-            setOnCheckedChangeListener { _, on -> settings.edit().putBoolean("always", on).apply() }
+            isChecked = settings.getBoolean("handsfree", true)
+            setOnCheckedChangeListener { _, on -> settings.edit().putBoolean("handsfree", on).apply() }
         })
         add(button("اجازهٔ باز کردن برنامه‌ها از پشت صحنه", theme.card, theme.text) {
             openSettings(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
@@ -215,6 +219,7 @@ class MainActivity : Activity(), AvaScreen {
     override fun onStart() {
         super.onStart()
         AvaService.screen = this
+        showChoices()
     }
 
     override fun onStop() {
@@ -229,6 +234,22 @@ class MainActivity : Activity(), AvaScreen {
     override fun level(value: Float, listening: Boolean) = runOnUiThread { mic.update(value, listening) }
 
     override fun voiceChanged() = runOnUiThread { refresh() }
+
+    override fun choicesChanged() = runOnUiThread { showChoices() }
+
+    // هر گزینه یک دکمهٔ شماره‌دار است؛ هم می‌شود گفت و هم لمس کرد
+    private fun showChoices() {
+        choices.removeAllViews()
+        AvaService.instance?.options?.forEachIndexed { i, name ->
+            choices.addView(Button(this).apply {
+                text = "${i + 1}.  $name"
+                isAllCaps = false
+                background = rounded(theme.accent)
+                setTextColor(Color.WHITE)
+                setOnClickListener { send(AvaService.ACTION_COMMAND, "شماره ${i + 1}") }
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = (6 * dp).toInt() })
+        }
+    }
 
     // صفحه از نو ساخته می‌شود ولی نوشته‌ها می‌مانند؛ نشان صدا هم می‌پرد
     private fun refresh() {
