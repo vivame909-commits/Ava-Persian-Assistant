@@ -12,19 +12,20 @@ import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
-/** صدای زن هانیه، کاملاً آفلاین. همهٔ کارها روی یک رشتهٔ جدا انجام می‌شود. */
+/** گفتار کاملاً آفلاین با صدای انتخاب‌شده (پیش‌فرض: هانیه). همهٔ کارها روی یک رشتهٔ جدا انجام می‌شود. */
 class Speaker(private val context: Context) {
     private val executor = Executors.newSingleThreadExecutor()
     private val pending = AtomicInteger(0)
     private var tts: OfflineTts? = null
+    private var loaded = ""
 
     val busy: Boolean get() = pending.get() > 0
 
     /** مدل صدا از همان ابتدا بار می‌شود تا اولین جواب دیر نشود. */
-    fun preload() = enqueue { if (tts == null) tts = load() }
+    fun preload() = enqueue { engine() }
 
     fun say(text: String) = enqueue {
-        val engine = tts ?: load().also { tts = it }
+        val engine = engine()
         // بعد از هر جمله مکث کوتاهی می‌گذاریم
         for (sentence in text.split(Regex("(?<=[.!?؟،؛])\\s+")).filter { it.isNotBlank() }) {
             val audio = engine.generate(sentence)
@@ -81,10 +82,24 @@ class Speaker(private val context: Context) {
         }
     }
 
-    private fun load(): OfflineTts {
-        val dir = Assets.install(context, "tts").absolutePath
+    // اگر کاربر صدا را عوض کرده باشد، مدل تازه بار می‌شود
+    private fun engine(): OfflineTts {
+        val voice = Voices.selected(context)
+        tts?.let {
+            if (loaded == voice.id) return it
+            it.release()
+            tts = null
+        }
+        return load(voice).also {
+            tts = it
+            loaded = voice.id
+        }
+    }
+
+    private fun load(voice: Voice): OfflineTts {
+        val dir = Assets.install(context, voice.folder, voice.pack, voice.path).absolutePath
         val vits = OfflineTtsVitsModelConfig(
-            model = "$dir/fa-haaniye_low.onnx",
+            model = "$dir/${voice.model}",
             tokens = "$dir/tokens.txt",
             dataDir = "$dir/espeak-ng-data"
         )

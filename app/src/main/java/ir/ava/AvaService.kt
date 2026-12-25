@@ -285,6 +285,7 @@ class AvaService : Service() {
         }
         when (val command = AvaBrain.parse(text)) {
             Command.Time -> speaker.say(AvaBrain.time())
+            is Command.ChangeVoice -> changeVoice(command.name)
             Command.Date -> speaker.say(AvaBrain.date())
             Command.Hello -> speaker.say("سلام. من آوا هستم. چه کمکی از من برمی‌آید؟")
             Command.Bye -> speaker.say("خداحافظ. روز خوبی داشته باشید.")
@@ -351,6 +352,23 @@ class AvaService : Service() {
             }
             is Command.Reminder -> remind(command)
             Command.Unknown -> speaker.say("متوجه نشدم. دوباره بگویید.")
+        }
+    }
+
+    private fun changeVoice(name: String?) {
+        val list = Voices.available(this)
+        val next = if (name != null) {
+            list.firstOrNull { it.title == name }
+        } else {
+            list.getOrNull((list.indexOfFirst { it.id == Voices.selected(this).id } + 1) % maxOf(list.size, 1))
+        }
+        when {
+            next == null -> speaker.say("این صدا نصب نیست.")
+            name == null && list.size < 2 -> speaker.say("صدای دیگری نصب نیست.")
+            else -> {
+                Voices.select(this, next)
+                speaker.say("سلام. من با صدای ${next.title} صحبت می‌کنم.")
+            }
         }
     }
 

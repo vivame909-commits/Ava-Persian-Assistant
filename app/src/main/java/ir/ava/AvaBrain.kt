@@ -20,6 +20,8 @@ sealed class Command {
     object OpenMusic : Command()
     object Stop : Command()
     object Unknown : Command()
+    /** name خالی یعنی صدای بعدی */
+    data class ChangeVoice(val name: String?) : Command()
     data class Torch(val on: Boolean) : Command()
     data class Volume(val up: Boolean) : Command()
     data class Call(val name: String) : Command()
@@ -47,6 +49,9 @@ object AvaBrain {
         fun has(vararg keys: String) = keys.any { it in words }
         fun name() = words.filter { it !in filler }.joinToString(" ")
         val music = has("موسیقی", "آهنگ", "موزیک", "اهنگ")
+        val voice = listOf("هانیه", "امیر", "رضا", "گنجی", "گایرو").firstOrNull { it in words }
+        val change = has("عوض", "تغییر") && has("صدا", "صدای", "صدات", "صداتو", "صدارو")
+        if (change || (voice != null && has("صدای") && words.size <= 4)) return Command.ChangeVoice(voice)
         // یادداشت و یادآور اول بررسی می‌شوند، چون متنشان هر کلمه‌ای می‌تواند داشته باشد
         if (words.any { it.startsWith("یادداشت") }) return note(words)
         if (has("یادم", "یادآوری", "یادآور", "خبرم", "بیدارم")) return reminder(words)

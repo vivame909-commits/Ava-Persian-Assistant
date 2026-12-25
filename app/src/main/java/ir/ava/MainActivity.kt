@@ -112,6 +112,23 @@ class MainActivity : Activity(), AvaScreen {
             mic.update(0f, false)
         })
 
+        add(label("صدا", 15f))
+        val voices = LinearLayout(this)
+        val current = Voices.selected(this).id
+        Voices.available(this).forEach { voice ->
+            val active = voice.id == current
+            val choice = button(voice.title, if (active) theme.accent else theme.card,
+                if (active) Color.WHITE else theme.text) {
+                Voices.select(this, voice)
+                send(AvaService.ACTION_SAY, "سلام. من با صدای ${voice.title} صحبت می‌کنم.")
+                build()
+            }
+            val params = LinearLayout.LayoutParams(0, -2, 1f)
+            params.setMargins(4, 0, 4, 0)
+            voices.addView(choice, params)
+        }
+        add(voices)
+
         val settings = getSharedPreferences("ava", MODE_PRIVATE)
         add(Switch(this).apply {
             text = "اجرای فرمان بدون گفتن «آوا»"
@@ -152,6 +169,11 @@ class MainActivity : Activity(), AvaScreen {
             isFillViewport = true
             addView(root)
         })
+    }
+
+    override fun onRestart() {
+        super.onRestart()
+        build() // صدای تازه‌نصب‌شده دیده شود
     }
 
     override fun onStart() {

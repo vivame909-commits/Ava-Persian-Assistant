@@ -16,6 +16,10 @@
 
     <queries>
         <package android:name="ir.ava.data" />
+        <package android:name="ir.ava.voice.amir" />
+        <package android:name="ir.ava.voice.reza" />
+        <package android:name="ir.ava.voice.ganji" />
+        <package android:name="ir.ava.voice.gyro" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />

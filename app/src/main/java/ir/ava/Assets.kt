@@ -5,27 +5,27 @@ import android.content.pm.PackageManager
 import android.content.res.AssetManager
 import java.io.File
 
-/** پوشهٔ مدل را یک بار از بستهٔ «داده‌های آوا» به حافظهٔ برنامه کپی می‌کند. */
+/** پوشهٔ مدل را یک بار از بستهٔ نصبی داده یا صدا به حافظهٔ برنامه کپی می‌کند. */
 object Assets {
-    private const val DATA = "ir.ava.data"
+    const val DATA = "ir.ava.data"
 
     @Synchronized
-    fun install(context: Context, name: String): File {
+    fun install(context: Context, name: String, pack: String = DATA, path: String = name): File {
         val target = File(context.filesDir, name)
         val done = File(context.filesDir, "$name.done")
         if (done.exists()) return target
-        val source = dataAssets(context)
+        val source = packAssets(context, pack)
         target.deleteRecursively()
-        copy(source, name, target)
+        copy(source, path, target)
         done.createNewFile()
         return target
     }
 
-    private fun dataAssets(context: Context): AssetManager {
+    private fun packAssets(context: Context, pack: String): AssetManager {
         // فقط بسته‌ای پذیرفته می‌شود که با همان امضای آوا ساخته شده باشد
-        val same = context.packageManager.checkSignatures(context.packageName, DATA)
+        val same = context.packageManager.checkSignatures(context.packageName, pack)
         check(same == PackageManager.SIGNATURE_MATCH) { "اول برنامهٔ «داده‌های آوا» را نصب کنید" }
-        return context.createPackageContext(DATA, 0).assets
+        return context.createPackageContext(pack, 0).assets
     }
 
     private fun copy(source: AssetManager, path: String, target: File) {
