@@ -5,6 +5,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.util.Log
+import java.io.File
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
@@ -99,7 +100,8 @@ class Speaker(private val context: Context) {
     private fun load(voice: Voice): OfflineTts {
         val dir = Assets.install(context, voice.folder, voice.pack, voice.path).absolutePath
         val vits = OfflineTtsVitsModelConfig(
-            model = "$dir/${voice.model}",
+            // هانیه‌ای که قبلاً کپی شده، نام فایل اصلی خودش را دارد
+            model = File(dir, voice.model).takeIf { it.exists() }?.path ?: "$dir/fa-haaniye_low.onnx",
             tokens = "$dir/tokens.txt",
             dataDir = "$dir/espeak-ng-data"
         )

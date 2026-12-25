@@ -13,7 +13,8 @@ object Voices {
         Voice(id, title, "ir.ava.voice.$id", "voice-$id", "voice", "model.onnx")
 
     val all = listOf(
-        Voice("haaniye", "هانیه", Assets.DATA, "tts", "tts", "fa-haaniye_low.onnx"),
+        // پوشه همان «tts» قبلی است تا کسی که هانیه را دارد دوباره نصبش نکند
+        Voice("haaniye", "هانیه", "ir.ava.voice.haaniye", "tts", "voice", "model.onnx"),
         extra("amir", "امیر"),
         extra("reza", "رضا"),
         extra("ganji", "گنجی"),
@@ -29,7 +30,8 @@ object Voices {
 
     fun selected(context: Context): Voice {
         val id = context.getSharedPreferences("ava", Context.MODE_PRIVATE).getString("voice", null)
-        return available(context).firstOrNull { it.id == id } ?: all.first()
+        val list = available(context)
+        return list.firstOrNull { it.id == id } ?: list.firstOrNull() ?: all.first()
     }
 
     fun select(context: Context, voice: Voice) {

@@ -17,7 +17,7 @@ android {
 
     flavorDimensions += "voice"
     productFlavors {
-        mapOf("amir" to "صدای امیر", "reza" to "صدای رضا", "ganji" to "صدای گنجی", "gyro" to "صدای گایرو")
+        mapOf("haaniye" to "صدای هانیه", "amir" to "صدای امیر", "reza" to "صدای رضا", "ganji" to "صدای گنجی", "gyro" to "صدای گایرو")
             .forEach { (id, title) ->
                 create(id) {
                     dimension = "voice"

@@ -128,6 +128,9 @@ class MainActivity : Activity(), AvaScreen {
             voices.addView(choice, params)
         }
         add(voices)
+        if (Voices.available(this).isEmpty()) {
+            add(label("هیچ صدایی نصب نیست؛ یک بستهٔ صدا نصب کنید", 14f))
+        }
 
         val settings = getSharedPreferences("ava", MODE_PRIVATE)
         add(Switch(this).apply {

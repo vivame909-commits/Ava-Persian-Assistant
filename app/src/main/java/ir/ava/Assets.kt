@@ -24,7 +24,9 @@ object Assets {
     private fun packAssets(context: Context, pack: String): AssetManager {
         // فقط بسته‌ای پذیرفته می‌شود که با همان امضای آوا ساخته شده باشد
         val same = context.packageManager.checkSignatures(context.packageName, pack)
-        check(same == PackageManager.SIGNATURE_MATCH) { "اول برنامهٔ «داده‌های آوا» را نصب کنید" }
+        check(same == PackageManager.SIGNATURE_MATCH) {
+            if (pack == DATA) "اول برنامهٔ «داده‌های آوا» را نصب کنید" else "اول یک بستهٔ صدا نصب کنید"
+        }
         return context.createPackageContext(pack, 0).assets
     }
 

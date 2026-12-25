@@ -16,6 +16,7 @@
 
     <queries>
         <package android:name="ir.ava.data" />
+        <package android:name="ir.ava.voice.haaniye" />
         <package android:name="ir.ava.voice.amir" />
         <package android:name="ir.ava.voice.reza" />
         <package android:name="ir.ava.voice.ganji" />
