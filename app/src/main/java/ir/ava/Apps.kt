@@ -21,19 +21,22 @@ object Apps {
         "ساعت" to "clock", "فایل" to "files"
     )
 
-    /** برنامهٔ موسیقی گوشی، حتی اگر خودش را «پخش‌کنندهٔ موسیقی» معرفی نکرده باشد. */
-    fun music(context: Context): Intent? {
+    /** همهٔ برنامه‌های موسیقی گوشی به صورت (نام، بسته). */
+    fun musicApps(context: Context): List<Pair<String, String>> {
         val manager = context.packageManager
-        fun query(category: String) = manager.queryIntentActivities(
+        fun packs(category: String) = manager.queryIntentActivities(
             Intent(Intent.ACTION_MAIN).addCategory(category), 0)
+        val players = packs(Intent.CATEGORY_APP_MUSIC).map { it.activityInfo.packageName }.toSet() +
+            manager.queryIntentServices(Intent("android.media.browse.MediaBrowserService"), 0)
+                .map { it.serviceInfo.packageName }
         val hints = listOf("music", "موسیقی", "آهنگ", "موزیک", "spotify")
-        val found = query(Intent.CATEGORY_APP_MUSIC).firstOrNull()
-            ?: query(Intent.CATEGORY_LAUNCHER).firstOrNull { app ->
-                val label = AvaBrain.normalize(app.loadLabel(manager).toString()).lowercase()
-                val id = app.activityInfo.packageName.lowercase()
-                hints.any { it in label || it in id }
-            }
-        return found?.let { manager.getLaunchIntentForPackage(it.activityInfo.packageName) }
+        return packs(Intent.CATEGORY_LAUNCHER).mapNotNull { app ->
+            val pack = app.activityInfo.packageName
+            val label = app.loadLabel(manager).toString()
+            val clean = AvaBrain.normalize(label).lowercase()
+            val match = pack in players || hints.any { it in clean || it in pack.lowercase() }
+            if (match && pack != context.packageName) label to pack else null
+        }.distinctBy { it.second }.sortedBy { it.first }.take(8) // «نه» یعنی لغو، پس شمارهٔ نُه نداریم
     }
 
     fun find(context: Context, name: String): Intent? {

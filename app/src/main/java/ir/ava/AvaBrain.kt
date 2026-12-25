@@ -20,6 +20,12 @@ sealed class Command {
     object OpenMusic : Command()
     object Stop : Command()
     object Unknown : Command()
+    /** ثانیه؛ منفی یعنی عقب */
+    data class Seek(val seconds: Int) : Command()
+    data class Back(val toAva: Boolean) : Command()
+    object ChooseMusicApp : Command()
+    /** name خالی یعنی فهرست پلی‌لیست‌ها */
+    data class Playlist(val name: String) : Command()
     /** name خالی یعنی صدای بعدی */
     data class ChangeVoice(val name: String?) : Command()
     data class Torch(val on: Boolean) : Command()
@@ -55,6 +61,29 @@ object AvaBrain {
         // یادداشت و یادآور اول بررسی می‌شوند، چون متنشان هر کلمه‌ای می‌تواند داشته باشد
         if (words.any { it.startsWith("یادداشت") }) return note(words)
         if (has("یادم", "یادآوری", "یادآور", "خبرم", "بیدارم")) return reminder(words)
+        if (has("برگرد", "برگردی") || (has("بر") && has("گرد"))) {
+            if (!has("عقب", "جلو", "ثانیه", "دقیقه")) {
+                return Command.Back(has("خودت", "خانه", "اول", "اصلی"))
+            }
+        }
+        if (has("جلو", "عقب") &&
+            (music || has("ببر", "برو", "بزن", "بکش", "برگرد", "ثانیه", "دقیقه"))) {
+            return seek(words)
+        }
+        if (has("پلیلیست") || (has("پلی", "پلای") && has("لیست"))) {
+            val skip = setOf("پلی", "پلای", "لیست", "پلیلیست", "ها", "های", "هام", "هامو", "رو", "را",
+                "پخش", "کن", "بگو", "بیار", "بخوان", "بخون", "نشان", "نشون", "بده", "من", "لطفا",
+                "بذار", "بزار", "باز", "کدام", "کدوم", "از", "برنامه", "موسیقی")
+            return Command.Playlist(words.filter { it !in skip }.joinToString(" "))
+        }
+        if (music && has("برنامه", "برنامه ها", "برنامههای") &&
+            has("لیست", "فهرست", "انتخاب", "عوض", "تغییر")) return Command.ChooseMusicApp
+        if (has("برو") && !has("بعدی", "قبلی")) {
+            val skip = setOf("برو", "به", "تو", "توی", "داخل", "صفحه", "برنامه", "رو", "را", "لطفا")
+            val target = words.filter { it !in skip }.joinToString(" ")
+            if (target == "خودت" || target == "خانه") return Command.Back(true)
+            if (target.isNotEmpty()) return Command.OpenApp(target)
+        }
         if (has("باز") && !music) {
             val skip = setOf("باز", "کن", "رو", "را", "برنامه", "لطفا")
             return Command.OpenApp(words.filter { it !in skip }.joinToString(" "))
@@ -82,6 +111,28 @@ object AvaBrain {
             has("کمک", "راهنما") -> Command.Help
             else -> Command.Unknown
         }
+    }
+
+    private fun seek(words: List<String>): Command {
+        var amount = 10
+        for (i in words.indices) {
+            val n = Numbers.read(words, i) ?: continue
+            amount = if (words.getOrNull(n.second) == "دقیقه") n.first * 60 else n.first
+            break
+        }
+        return Command.Seek(if ("عقب" in words) -amount else amount)
+    }
+
+    /** «شماره دو»، «دو»، «دومی» → ۲ */
+    fun choice(text: String): Int? {
+        val words = normalize(text).split(" ").filter { it != "شماره" && it != "شمارهی" }
+        val ordinals = listOf("اول", "دوم", "سوم", "چهارم", "پنجم", "ششم", "هفتم", "هشتم", "نهم")
+        words.forEachIndexed { i, word ->
+            val at = ordinals.indexOfFirst { word == it || word == it + "ی" || word == it + "ش" }
+            if (at >= 0) return at + 1
+            Numbers.read(words, i)?.let { return it.first }
+        }
+        return null
     }
 
     private fun note(words: List<String>): Command {
@@ -168,16 +219,18 @@ object AvaBrain {
         return if (minute == 0) "ساعت $hour است." else "ساعت $hour و $minute دقیقه است."
     }
 
-    /** تاریخ با مکث بین روز، ماه و سال، و عددها به حروف تا واضح خوانده شود. */
+    /** مثلاً «جمعه چهارمِ دی‌ماهِ هزارُ چهارصدُ پنج» */
     fun date(): String {
         val now = Calendar.getInstance(ULocale("fa_IR@calendar=persian"))
+        return dateText(now.get(Calendar.DAY_OF_WEEK) - 1, now.get(Calendar.DAY_OF_MONTH),
+            now.get(Calendar.MONTH), now.get(Calendar.YEAR))
+    }
+
+    fun dateText(weekday: Int, day: Int, month: Int, year: Int): String {
         val days = listOf("یکشنبه", "دوشنبه", "سه‌شنبه", "چهارشنبه", "پنجشنبه", "جمعه", "شنبه")
         val months = listOf("فروردین", "اردیبهشت", "خرداد", "تیر", "مرداد", "شهریور",
             "مهر", "آبان", "آذر", "دی", "بهمن", "اسفند")
-        return "امروز، ${days[now.get(Calendar.DAY_OF_WEEK) - 1]} است. " +
-            "${ordinal(now.get(Calendar.DAY_OF_MONTH))}. " +
-            "${months[now.get(Calendar.MONTH)]} ماه. " +
-            "سالِ ${spell(now.get(Calendar.YEAR))}."
+        return "${days[weekday]} ${ordinal(day)} ${months[month]}‌ماهِ ${spell(year).replace(" و ", "ُ ")}"
     }
 
     fun spell(n: Int): String {
@@ -199,6 +252,6 @@ object AvaBrain {
         day == 3 -> "سومِ"
         day == 23 -> "بیست و سومِ"
         day == 30 -> "سی‌اُمِ"
-        else -> "${spell(day)}ُمِ"
+        else -> "${spell(day)}مِ"
     }
 }

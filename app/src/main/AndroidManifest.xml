@@ -15,6 +15,9 @@
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
 
     <queries>
+        <intent>
+            <action android:name="android.media.browse.MediaBrowserService" />
+        </intent>
         <package android:name="ir.ava.data" />
         <package android:name="ir.ava.voice.haaniye" />
         <package android:name="ir.ava.voice.amir" />
@@ -36,7 +39,8 @@
         android:label="آوا"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
-        <activity android:name=".MainActivity" android:exported="true">
+        <activity android:name=".MainActivity" android:exported="true"
+            android:launchMode="singleTask">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

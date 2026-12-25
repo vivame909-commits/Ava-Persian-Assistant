@@ -34,6 +34,7 @@ class MainActivity : Activity(), AvaScreen {
     private lateinit var heard: TextView
     private lateinit var mic: MicView
     private var badge: VoiceBadge? = null
+    private var userStopped = false
 
     private val dp get() = resources.displayMetrics.density
 
@@ -120,6 +121,7 @@ class MainActivity : Activity(), AvaScreen {
             send(AvaService.ACTION_SAY, input.text.toString())
         })
         add(button("خاموش کردن آوا", theme.card, theme.text) {
+            userStopped = true
             stopService(Intent(this, AvaService::class.java))
             status.text = "آوا خاموش شد"
             mic.update(0f, false)
@@ -149,7 +151,7 @@ class MainActivity : Activity(), AvaScreen {
         add(Switch(this).apply {
             text = "اجرای فرمان بدون گفتن «آوا»"
             setTextColor(theme.text)
-            isChecked = settings.getBoolean("always", false)
+            isChecked = settings.getBoolean("always", true)
             setOnCheckedChangeListener { _, on -> settings.edit().putBoolean("always", on).apply() }
         })
         add(button("اجازهٔ باز کردن برنامه‌ها از پشت صحنه", theme.card, theme.text) {
@@ -173,7 +175,7 @@ class MainActivity : Activity(), AvaScreen {
         }
         add(row)
         add(label("فرمان‌ها: ساعت، تاریخ، موسیقی پخش کن، برنامه موسیقی باز کن، آهنگ بعدی، آهنگ قبلی، مکث، ادامه، قطع، زنگ بزن به ...، " +
-            "پیامک به ...، ده دقیقه دیگه یادم بنداز، ساعت هشت یادم بنداز، یادداشت کن، یادداشت‌ها را بخوان، دوربین را باز کن، ضبط کن، پخش، چراغ روشن، باتری، صدا بلند", 14f))
+            "پیامک به ...، برو به تلگرام، برگرد، سی ثانیه برو جلو، پلی لیست‌ها، لیست برنامه‌های موسیقی، ده دقیقه دیگه یادم بنداز، ساعت هشت یادم بنداز، یادداشت کن، یادداشت‌ها را بخوان، دوربین را باز کن، ضبط کن، پخش، چراغ روشن، باتری، صدا بلند", 14f))
 
         window.statusBarColor = theme.background
         window.navigationBarColor = theme.background
@@ -190,6 +192,24 @@ class MainActivity : Activity(), AvaScreen {
     override fun onRestart() {
         super.onRestart()
         build() // صدای تازه‌نصب‌شده دیده شود
+    }
+
+    // با باز شدن برنامه، گوش دادن خودش شروع می‌شود و لازم نیست میکروفن لمس شود
+    override fun onResume() {
+        super.onResume()
+        autoStart()
+    }
+
+    override fun onRequestPermissionsResult(code: Int, names: Array<out String>, results: IntArray) {
+        autoStart()
+    }
+
+    private fun autoStart() {
+        if (!userStopped && checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED) {
+            startForegroundService(
+                Intent(this, AvaService::class.java).setAction(AvaService.ACTION_START))
+        }
     }
 
     override fun onStart() {
@@ -229,6 +249,7 @@ class MainActivity : Activity(), AvaScreen {
     }
 
     private fun send(action: String, text: String? = null) {
+        userStopped = false
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             status.text = "اول اجازهٔ میکروفن را بدهید"
             askPermissions()

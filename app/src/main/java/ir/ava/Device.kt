@@ -45,6 +45,11 @@ class Device(private val context: Context) {
     }
 
     @Synchronized
+    fun seekOwn(seconds: Int) {
+        player?.let { it.seekTo((it.currentPosition + seconds * 1000).coerceIn(0, it.duration)) }
+    }
+
+    @Synchronized
     fun previousSong() {
         if (songs.isEmpty()) return
         index = (index + songs.size - 1) % songs.size

@@ -67,6 +67,8 @@ class AvaService : Service() {
         data class ReminderTime(val message: String) : Waiting()
         object NoteText : Waiting()
         object ConfirmClear : Waiting()
+        data class MusicApp(val apps: List<Pair<String, String>>, val play: Boolean) : Waiting()
+        data class PlaylistChoice(val lists: List<Pair<String, String>>) : Waiting()
     }
 
     @Volatile private var running = false
@@ -81,9 +83,12 @@ class AvaService : Service() {
 
     // فقط رشتهٔ شنیدن از این‌ها استفاده می‌کند
     private var wav: WavWriter? = null
-    private var waiting: Waiting? = null
+    @Volatile private var waiting: Waiting? = null
 
     private val handler = Handler(Looper.getMainLooper())
+    private val library by lazy { MusicLibrary(applicationContext) }
+    // برنامه‌هایی که آوا باز کرده، برای «برگرد»
+    private val history = mutableListOf<Intent>()
 
     val speaking: Boolean get() = speaker.busy
 
@@ -233,7 +238,8 @@ class AvaService : Service() {
         return command != Command.Unknown && command != Command.PlayLast &&
             command !is Command.Call && command !is Command.Sms &&
             command !is Command.Reminder && command !is Command.AddNote &&
-            command !is Command.OpenApp
+            command !is Command.OpenApp && command !is Command.Seek &&
+            command !is Command.Playlist
     }
 
     private fun hear(heard: String, inWindow: Boolean) {
@@ -244,8 +250,13 @@ class AvaService : Service() {
         val command = withoutName(words)
         if (!woke && !pushed) {
             // حالت «بدون اسم»: فقط فرمان‌های کوتاه و شناخته‌شده اجرا می‌شوند
-            val known = words.size <= 8 && AvaBrain.parse(command) != Command.Unknown
-            val busy = device.musicPlaying || device.otherMusicPlaying
+            val parsed = AvaBrain.parse(command)
+            val known = words.size <= 8 && parsed != Command.Unknown
+            // وقتی موسیقی پخش می‌شود، بدون اسم فقط فرمان‌های کنترل پذیرفته می‌شوند
+            val control = parsed is Command.Seek || parsed is Command.Back ||
+                parsed == Command.NextMusic || parsed == Command.PreviousMusic ||
+                parsed == Command.PauseMusic || parsed == Command.Stop
+            val busy = (device.musicPlaying || device.otherMusicPlaying) && !control
             if (!known || busy || !alwaysListening()) return
         }
         if (command.isBlank()) {
@@ -265,7 +276,7 @@ class AvaService : Service() {
         .joinToString(" ")
 
     private fun alwaysListening() =
-        getSharedPreferences("ava", MODE_PRIVATE).getBoolean("always", false)
+        getSharedPreferences("ava", MODE_PRIVATE).getBoolean("always", true)
 
     private fun execute(text: String) {
         val next = AvaBrain.parse(AvaBrain.normalize(text))
@@ -301,9 +312,11 @@ class AvaService : Service() {
                 else if (command.on) "چراغ روشن شد." else "چراغ خاموش شد.")
             is Command.Volume -> device.volume(command.up)
             Command.PlayMusic -> playMusic()
-            Command.OpenMusic -> if (!openMusicApp()) {
-                speaker.say("برنامهٔ موسیقی را نتوانستم باز کنم.")
-            }
+            Command.OpenMusic -> chooseMusicApp(play = false)
+            Command.ChooseMusicApp -> chooseMusicApp(play = false)
+            is Command.Playlist -> showPlaylists(command.name)
+            is Command.Seek -> seek(command.seconds)
+            is Command.Back -> goBack(command.toAva)
             Command.NextMusic ->
                 if (device.musicPlaying) device.nextSong()
                 else device.mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
@@ -376,28 +389,106 @@ class AvaService : Service() {
         }
     }
 
-    // اگر برنامهٔ موسیقی پخش را شروع نکند، خود آوا آهنگ پخش می‌کند
-    private val fallback = Runnable {
-        if (!device.otherMusicPlaying) safely { playOwn() }
-    }
-
     private fun playOwn() {
         if (!device.playMusic()) speaker.say("آهنگی در گوشی پیدا نکردم.")
     }
 
-    private fun playMusic() {
-        handler.removeCallbacksAndMessages(null)
-        if (openMusicApp()) handler.postDelayed(fallback, 7000) else playOwn()
+    private fun savedMusicApp(): Pair<String, String>? {
+        val pack = getSharedPreferences("ava", MODE_PRIVATE).getString("music", null)
+        return Apps.musicApps(this).firstOrNull { it.second == pack }
     }
 
-    private fun openMusicApp(): Boolean {
-        if (locked()) return false
-        val intent = Apps.music(this) ?: return false
+    private fun playMusic() {
+        handler.removeCallbacksAndMessages(null)
+        if (locked()) return playOwn()
+        val app = savedMusicApp()
+        if (app != null) useMusicApp(app, play = true) else chooseMusicApp(play = true)
+    }
+
+    /** فهرست شماره‌دار روی صفحه و با صدا؛ کاربر می‌گوید «شماره دو». */
+    private fun chooseMusicApp(play: Boolean) {
+        val apps = Apps.musicApps(this)
+        if (apps.isEmpty()) {
+            if (play) playOwn() else speaker.say("برنامهٔ موسیقی پیدا نکردم.")
+            return
+        }
+        waiting = Waiting.MusicApp(apps, play)
+        ask("کدام برنامه؟", apps.map { it.first })
+    }
+
+    private fun ask(question: String, names: List<String>) {
+        screen?.heard(names.mapIndexed { i, name -> "${i + 1}. $name" }.joinToString("\n"))
+        speaker.say(question + " " + names.mapIndexed { i, name ->
+            "شمارهٔ ${AvaBrain.spell(i + 1)}، $name."
+        }.joinToString(" "))
+    }
+
+    private fun useMusicApp(app: Pair<String, String>, play: Boolean) {
+        getSharedPreferences("ava", MODE_PRIVATE).edit().putString("music", app.second).apply()
+        val intent = packageManager.getLaunchIntentForPackage(app.second)
         device.stopMusic()
-        if (!launch(intent)) return false
-        // کمی صبر تا برنامه باز شود، بعد دکمهٔ پخش
+        if (intent == null || locked() || !launch(intent)) {
+            speaker.say("${app.first} را نتوانستم باز کنم. قفل و اجازهٔ نمایش را بررسی کنید.")
+            return
+        }
+        history.add(intent)
+        if (!play) {
+            speaker.say("${app.first} باز شد.")
+            return
+        }
+        // کمی صبر تا برنامه باز شود؛ اگر با دکمهٔ پخش شروع نکرد، مستقیم از خودش می‌خواهیم
         handler.postDelayed({ device.mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY) }, 2500)
-        return true
+        handler.postDelayed({
+            if (!device.otherMusicPlaying) safely { library.play(app.second) }
+        }, 5000)
+    }
+
+    private fun showPlaylists(name: String) {
+        val app = savedMusicApp() ?: return chooseMusicApp(play = false)
+        handler.post {
+            library.playlists(app.second) { lists ->
+                val wanted = lists?.firstOrNull { name.isNotEmpty() && name in AvaBrain.normalize(it.first) }
+                when {
+                    lists == null -> speaker.say("${app.first} اجازهٔ دیدن پلی‌لیست‌ها را به آوا نمی‌دهد.")
+                    lists.isEmpty() -> speaker.say("پلی‌لیستی پیدا نکردم.")
+                    wanted != null -> playList(wanted)
+                    else -> {
+                        val top = lists.take(8)
+                        ask("کدام پلی‌لیست؟", top.map { it.first })
+                        waiting = Waiting.PlaylistChoice(top)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun playList(list: Pair<String, String>) {
+        device.stopMusic()
+        handler.post { library.playItem(list.second) }
+        speaker.say("پلی‌لیست ${list.first}.")
+    }
+
+    private fun seek(seconds: Int) {
+        if (device.musicPlaying) return device.seekOwn(seconds)
+        handler.post {
+            if (!library.seek(seconds)) {
+                device.mediaKey(
+                    if (seconds > 0) KeyEvent.KEYCODE_MEDIA_FAST_FORWARD
+                    else KeyEvent.KEYCODE_MEDIA_REWIND)
+            }
+        }
+    }
+
+    /** «برگرد»: برنامهٔ قبلی‌ای که آوا باز کرده، وگرنه صفحهٔ خود آوا. */
+    private fun goBack(toAva: Boolean) {
+        if (history.isNotEmpty()) history.removeAt(history.lastIndex)
+        val previous = if (toAva) null else history.lastOrNull()
+        if (previous == null) history.clear()
+        val intent = previous ?: Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+        if (!launch(intent)) {
+            speaker.say("برای این کار، در برنامهٔ آوا اجازهٔ نمایش روی برنامه‌ها را روشن کنید.")
+        }
     }
 
     private fun locked() = getSystemService(KeyguardManager::class.java).isKeyguardLocked
@@ -423,6 +514,7 @@ class AvaService : Service() {
         if (intent == null) {
             speaker.say("برنامه‌ای به نام $name پیدا نکردم.")
         } else {
+            history.add(intent)
             open(intent, "باز می‌کنم.")
         }
     }
@@ -483,6 +575,17 @@ class AvaService : Service() {
             return
         }
         when (state) {
+            is Waiting.MusicApp -> {
+                val picked = AvaBrain.choice(text)?.let { state.apps.getOrNull(it - 1) }
+                if (picked == null) speaker.say("شماره را متوجه نشدم.")
+                else useMusicApp(picked, state.play)
+            }
+            is Waiting.PlaylistChoice -> {
+                val picked = AvaBrain.choice(text)?.let { state.lists.getOrNull(it - 1) }
+                    ?: state.lists.firstOrNull { AvaBrain.normalize(it.first) == text.trim() }
+                if (picked == null) speaker.say("این پلی‌لیست را متوجه نشدم.")
+                else playList(picked)
+            }
             Waiting.NoteText -> saveNote(text)
             Waiting.ConfirmClear ->
                 if (words.any { it == "بله" || it == "آره" || it == "اره" }) {
@@ -568,6 +671,7 @@ class AvaService : Service() {
         instance = null
         running = false
         worker?.join(1500)
+        library.close()
         device.stopMusic()
         speaker.shutdown()
         wakeLock?.let { if (it.isHeld) it.release() }
