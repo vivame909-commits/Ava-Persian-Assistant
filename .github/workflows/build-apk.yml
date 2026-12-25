@@ -51,6 +51,16 @@ jobs:
           unzip -q stt.zip
           mv vosk-model-small-fa-0.42 data/src/main/assets/stt
 
+          for pair in amir:amir reza:reza_ibrahim ganji:ganji gyro:gyro; do
+            id=${pair%:*}
+            name=vits-piper-fa_IR-${pair#*:}-medium
+            mkdir -p voice/src/$id/assets
+            curl -fL --retry 3 -o $id.tar.bz2 $BASE/tts-models/$name.tar.bz2
+            tar -xjf $id.tar.bz2
+            mv $name voice/src/$id/assets/voice
+            mv voice/src/$id/assets/voice/*.onnx voice/src/$id/assets/voice/model.onnx
+          done
+
       - name: Build APKs
         env:
           KEYSTORE_FILE: ${{ runner.temp }}/ava.jks
@@ -67,4 +77,28 @@ jobs:
         with:
           name: Ava-data
           path: data/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ava-voice-amir
+          path: voice/build/outputs/apk/amir/debug/*.apk
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ava-voice-reza
+          path: voice/build/outputs/apk/reza/debug/*.apk
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ava-voice-ganji
+          path: voice/build/outputs/apk/ganji/debug/*.apk
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ava-voice-gyro
+          path: voice/build/outputs/apk/gyro/debug/*.apk
           if-no-files-found: error
