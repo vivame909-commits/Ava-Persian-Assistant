@@ -46,6 +46,8 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity android:name=".NotesActivity" android:exported="false"
+            android:launchMode="singleTop" />
         <receiver android:name=".ReminderReceiver" android:exported="false" />
         <service
             android:name=".AvaService"

@@ -37,6 +37,13 @@ sealed class Command {
     data class AddNote(val text: String) : Command()
     object ReadNotes : Command()
     object ClearNotes : Command()
+    /** number: ۱- آخری */
+    data class DeleteNote(val number: Int) : Command()
+    data class ReadNote(val number: Int) : Command()
+    data class OpenNotes(val cards: Boolean) : Command()
+    /** number: ۰ یعنی گفته نشده */
+    data class ReadCard(val number: Int) : Command()
+    data class SendCard(val number: Int, val name: String) : Command()
     /** minutes: «ده دقیقه دیگه» ، hour و minute: «ساعت هشت و نیم» */
     data class Reminder(val minutes: Int?, val hour: Int?, val minute: Int, val message: String) : Command()
 }
@@ -62,6 +69,8 @@ object AvaBrain {
         // یادداشت و یادآور اول بررسی می‌شوند، چون متنشان هر کلمه‌ای می‌تواند داشته باشد
         if (words.any { it.startsWith("یادداشت") }) return note(words)
         if (has("یادم", "یادآوری", "یادآور", "خبرم", "بیدارم")) return reminder(words)
+        if (has("کارت", "کارتم", "کارتها", "کارتهای", "کارتهام") &&
+            has("شماره", "بفرست", "پیامک", "لیست", "فهرست", "باز", "بخوان", "بخون")) return card(words)
         if (has("برگرد", "برگردی") || (has("بر") && has("گرد"))) {
             if (!has("عقب", "جلو", "ثانیه", "دقیقه")) {
                 return Command.Back(has("خودت", "خانه", "اول", "اصلی"))
@@ -71,8 +80,11 @@ object AvaBrain {
             (music || has("ببر", "برو", "بزن", "بکش", "برگرد", "ثانیه", "دقیقه"))) {
             return seek(words)
         }
-        if (has("پلیلیست") || (has("پلی", "پلای") && has("لیست"))) {
-            val skip = setOf("پلی", "پلای", "لیست", "پلیلیست", "ها", "های", "هام", "هامو", "رو", "را",
+        // «پلی لیست» را تشخیص گفتار درست نمی‌شنود (پلیس، کلیه نیست)؛ «فهرست پخش» را خوب می‌شنود
+        if (has("پلیلیست") || (has("پلی", "پلای") && has("لیست")) ||
+            (has("فهرست") && has("پخش", "آهنگ")) ||
+            (has("پلیس") && has("با", "ها", "پخش")) || (has("کلیه") && has("نیست"))) {
+            val skip = setOf("پلی", "پلای", "لیست", "پلیلیست", "فهرست", "آهنگ", "پلیس", "با", "کلیه", "نیست", "ها", "های", "هام", "هامو", "رو", "را",
                 "پخش", "کن", "بگو", "بیار", "بخوان", "بخون", "نشان", "نشون", "بده", "من", "لطفا",
                 "بذار", "بزار", "باز", "کدام", "کدوم", "از", "برنامه", "موسیقی")
             return Command.Playlist(words.filter { it !in skip }.joinToString(" "))
@@ -144,13 +156,62 @@ object AvaBrain {
         return null
     }
 
+    private val reading = setOf("بخوان", "بخون", "بگو")
+    private val removing = setOf("پاک", "حذف")
+
+    /** شمارهٔ گفته‌شده؛ ۱- یعنی آخری («آخر»، «قبلی»)، ۰ یعنی گفته نشده. */
+    private fun index(words: List<String>): Int {
+        if (words.any { it in setOf("آخر", "آخری", "آخرین", "قبلی") }) return -1
+        val ordinals = listOf("اول", "دوم", "سوم", "چهارم", "پنجم", "ششم", "هفتم", "هشتم", "نهم", "دهم")
+        for (i in words.indices) {
+            val at = ordinals.indexOfFirst { words[i] == it || words[i] == it + "ی" }
+            if (at >= 0) return at + 1
+            if (words[i] != "یه") Numbers.read(words, i)?.let { return it.first }
+        }
+        return 0
+    }
+
     private fun note(words: List<String>): Command {
-        if (words.any { it == "بخوان" || it == "بخون" || it == "بگو" }) return Command.ReadNotes
-        if (words.any { it == "پاک" || it == "حذف" }) return Command.ClearNotes
         val at = words.indexOfFirst { it.startsWith("یادداشت") }
-        var rest = words.drop(at + 1)
+        val after = words.drop(at + 1)
+        // «یادداشت کن ...» همیشه یعنی یادداشت تازه، هر چه در متنش باشد
+        val writing = after.firstOrNull() in setOf("کن", "بردار", "بنویس")
+        if (!writing) {
+            val number = index(words)
+            val many = words.any { it in setOf("همه", "تمام", "ها", "هارو", "هامو") } ||
+                words[at] in setOf("یادداشتها", "یادداشتهارو", "یادداشتهام")
+            if (words.any { it in removing }) {
+                return if (number == 0 && many) Command.ClearNotes
+                else Command.DeleteNote(if (number == 0) -1 else number)
+            }
+            if (words.any { it in reading }) {
+                return if (number == 0) Command.ReadNotes else Command.ReadNote(number)
+            }
+            val show = setOf("ها", "هارو", "رو", "را", "باز", "کن", "نشان", "نشون", "بده", "بیار",
+                "صفحه", "لیست", "فهرست", "هام", "هامو", "من")
+            if (after.all { it in show } && (after.isNotEmpty() || at > 0 || words[at] != "یادداشت")) {
+                return Command.OpenNotes(cards = false)
+            }
+        }
+        var rest = after
         while (rest.firstOrNull() in setOf("کن", "بردار", "بنویس", "که")) rest = rest.drop(1)
         return Command.AddNote(rest.joinToString(" "))
+    }
+
+    private fun card(words: List<String>): Command {
+        val number = index(words)
+        if (words.any { it in setOf("پیامک", "پیام", "بفرست", "اس") }) {
+            // نام مخاطب بعد از «به» یا «برای» می‌آید
+            val at = words.indexOfLast { it == "به" || it == "برای" }
+            val skip = setOf("شماره", "کارت", "رو", "را", "پیامک", "پیام", "کن", "بده", "بفرست",
+                "اس", "ام", "و", "لطفا", "یک", "دو", "سه", "چهار", "پنج", "اول", "دوم", "سوم")
+            val name = if (at < 0) emptyList() else words.drop(at + 1).filter { it !in skip }
+            // عدد داخل نام مخاطب شمارهٔ کارت حساب نمی‌شود
+            val which = if (at < 0) number else index(words.filter { it !in name })
+            return Command.SendCard(which, name.joinToString(" "))
+        }
+        if (words.any { it in reading }) return Command.ReadCard(number)
+        return Command.OpenNotes(cards = true)
     }
 
     private fun reminder(words: List<String>): Command {

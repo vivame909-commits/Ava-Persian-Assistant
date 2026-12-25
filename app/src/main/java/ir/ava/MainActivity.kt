@@ -2,6 +2,7 @@ package ir.ava
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -19,16 +20,26 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 
-private class Theme(val name: String, val background: Int, val card: Int, val text: Int, val accent: Int)
+internal class Theme(val name: String, val background: Int, val card: Int, val text: Int, val accent: Int)
 
 class MainActivity : Activity(), AvaScreen {
-    private val themes = listOf(
+    private val themes get() = THEMES
+
+    companion object {
+        private val THEMES = listOf(
         Theme("شب", 0xFF0F172A.toInt(), 0xFF1E293B.toInt(), 0xFFF1F5F9.toInt(), 0xFF3B82F6.toInt()),
         Theme("روشن", 0xFFF8FAFC.toInt(), 0xFFFFFFFF.toInt(), 0xFF0F172A.toInt(), 0xFF2563EB.toInt()),
         Theme("بنفش", 0xFF1E1033.toInt(), 0xFF2E1A4D.toInt(), 0xFFF5F3FF.toInt(), 0xFFA855F7.toInt()),
         Theme("جنگل", 0xFF052E2B.toInt(), 0xFF0B4A43.toInt(), 0xFFECFDF5.toInt(), 0xFF10B981.toInt()),
         Theme("گل‌بهی", 0xFFFFF1F2.toInt(), 0xFFFFFFFF.toInt(), 0xFF4C0519.toInt(), 0xFFF43F5E.toInt())
-    )
+        )
+
+        /** پوستهٔ انتخاب‌شده، برای صفحه‌های دیگر هم. */
+        internal fun theme(context: Context): Theme {
+            val saved = context.getSharedPreferences("ava", MODE_PRIVATE).getInt("theme", 0)
+            return THEMES[saved.coerceIn(THEMES.indices)]
+        }
+    }
     private lateinit var theme: Theme
     private lateinit var status: TextView
     private lateinit var heard: TextView
@@ -41,8 +52,12 @@ class MainActivity : Activity(), AvaScreen {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val saved = getPreferences(MODE_PRIVATE).getInt("theme", 0)
-        theme = themes[saved.coerceIn(themes.indices)]
+        // پوستهٔ ذخیره‌شدهٔ نسخه‌های قبل منتقل می‌شود
+        val settings = getSharedPreferences("ava", MODE_PRIVATE)
+        if (!settings.contains("theme")) {
+            settings.edit().putInt("theme", getPreferences(MODE_PRIVATE).getInt("theme", 0)).apply()
+        }
+        theme = theme(this)
         build()
         if (savedInstanceState == null) askPermissions()
     }
@@ -124,6 +139,12 @@ class MainActivity : Activity(), AvaScreen {
         add(button("خواندن متن", theme.card, theme.text) {
             send(AvaService.ACTION_SAY, input.text.toString())
         })
+        add(button("📒 یادداشت‌ها و کارت‌ها", theme.accent, Color.WHITE) {
+            startActivity(Intent(this, NotesActivity::class.java))
+        })
+        add(button("فهرست پخش", theme.card, theme.text) {
+            send(AvaService.ACTION_COMMAND, "فهرست پخش")
+        })
         add(button("خاموش کردن آوا", theme.card, theme.text) {
             userStopped = true
             stopService(Intent(this, AvaService::class.java))
@@ -169,7 +190,7 @@ class MainActivity : Activity(), AvaScreen {
         val row = LinearLayout(this)
         themes.forEachIndexed { index, item ->
             val choice = button(item.name, item.accent, Color.WHITE) {
-                getPreferences(MODE_PRIVATE).edit().putInt("theme", index).apply()
+                getSharedPreferences("ava", MODE_PRIVATE).edit().putInt("theme", index).apply()
                 theme = item
                 build()
             }
@@ -179,7 +200,7 @@ class MainActivity : Activity(), AvaScreen {
         }
         add(row)
         add(label("فرمان‌ها: ساعت، تاریخ، موسیقی پخش کن، برنامه موسیقی باز کن، آهنگ بعدی، آهنگ قبلی، مکث، ادامه، قطع، زنگ بزن به ...، " +
-            "پیامک به ...، برو به تلگرام، برگرد، سی ثانیه برو جلو، پلی لیست‌ها، لیست برنامه‌های موسیقی، ده دقیقه دیگه یادم بنداز، ساعت هشت یادم بنداز، یادداشت کن، یادداشت‌ها را بخوان، دوربین را باز کن، ضبط کن، پخش، چراغ روشن، باتری، صدا بلند", 14f))
+            "پیامک به ...، برو به تلگرام، برگرد، سی ثانیه برو جلو، فهرست پخش، لیست برنامه‌های موسیقی، ده دقیقه دیگه یادم بنداز، ساعت هشت یادم بنداز، یادداشت کن، یادداشت‌ها را بخوان، یادداشت ۱ را پاک کن، یادداشت آخر را پاک کن، کارت‌ها را باز کن، شماره کارت ۱ را بخوان، شماره کارت ۱ را پیامک کن به ...، دوربین را باز کن، ضبط کن، پخش، چراغ روشن، باتری، صدا بلند", 14f))
 
         window.statusBarColor = theme.background
         window.navigationBarColor = theme.background

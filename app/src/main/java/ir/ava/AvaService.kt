@@ -42,6 +42,8 @@ interface AvaScreen {
 
 class AvaService : Service() {
     companion object {
+        /** صفحهٔ یادداشت‌ها با تغییر صوتی دوباره ساخته می‌شود. */
+        @Volatile var notesChanged: (() -> Unit)? = null
         const val ACTION_START = "ir.ava.START"
         const val ACTION_LISTEN = "ir.ava.LISTEN"
         const val ACTION_SAY = "ir.ava.SAY"
@@ -68,6 +70,8 @@ class AvaService : Service() {
         data class ReminderTime(val message: String) : Waiting()
         object NoteText : Waiting()
         object ConfirmClear : Waiting()
+        data class ConfirmDelete(val number: Int) : Waiting()
+        data class CardTo(val card: Card) : Waiting()
         data class MusicApp(val apps: List<Pair<String, String>>, val play: Boolean) : Waiting()
         data class PlaylistChoice(val lists: List<Pair<String, String>>) : Waiting()
     }
@@ -81,6 +85,7 @@ class AvaService : Service() {
     private lateinit var speaker: Speaker
     private lateinit var device: Device
     private lateinit var notes: Notes
+    private val cards by lazy { Cards(applicationContext) }
 
     // فقط رشتهٔ شنیدن از این‌ها استفاده می‌کند
     private var wav: WavWriter? = null
@@ -259,7 +264,9 @@ class AvaService : Service() {
             command !is Command.Call && command !is Command.Sms &&
             command !is Command.Reminder && command !is Command.AddNote &&
             command !is Command.OpenApp && command !is Command.Seek &&
-            command !is Command.Playlist
+            command !is Command.Playlist && command !is Command.DeleteNote &&
+            command !is Command.ReadNote && command !is Command.ReadCard &&
+            command !is Command.SendCard && command !is Command.OpenNotes
     }
 
     private fun hear(heard: String, inWindow: Boolean) {
@@ -406,6 +413,36 @@ class AvaService : Service() {
                     if (list.isEmpty()) "هنوز یادداشتی ندارید."
                     else list.joinToString(". ", "یادداشت‌های شما: ", "."))
             }
+            is Command.DeleteNote -> {
+                val number = noteNumber(command.number) ?: return
+                waiting = Waiting.ConfirmDelete(number)
+                speaker.say("یادداشت ${AvaBrain.spell(number)}، ${notes.all()[number - 1]}. پاک شود؟")
+            }
+            is Command.ReadNote -> {
+                val number = noteNumber(command.number) ?: return
+                speaker.say("یادداشت ${AvaBrain.spell(number)}: ${notes.all()[number - 1]}.")
+            }
+            is Command.OpenNotes -> {
+                val intent = Intent(this, NotesActivity::class.java)
+                    .putExtra(NotesActivity.EXTRA_CARDS, command.cards)
+                open(intent, if (command.cards) "کارت‌ها." else "یادداشت‌ها.")
+            }
+            is Command.ReadCard -> {
+                val card = card(command.number) ?: return
+                // شماره کارت روی گوشی قفل بلند خوانده نمی‌شود
+                if (locked()) speaker.say("اول قفل گوشی را باز کنید.")
+                else speaker.say("${card.name}. ${Cards.spoken(card.number)}")
+            }
+            is Command.SendCard -> {
+                val card = card(command.number) ?: return
+                if (locked()) speaker.say("اول قفل گوشی را باز کنید.")
+                else if (command.name.isBlank()) {
+                    speaker.say("به چه کسی پیامک کنم؟")
+                    waiting = Waiting.CardTo(card)
+                } else {
+                    sendCard(card, command.name)
+                }
+            }
             Command.ClearNotes -> {
                 waiting = Waiting.ConfirmClear
                 speaker.say("همهٔ یادداشت‌ها پاک شود؟ بگویید بله یا نه.")
@@ -549,8 +586,40 @@ class AvaService : Service() {
         }
     }
 
+    /** ۱- یعنی آخرین یادداشت؛ اگر چنین شماره‌ای نباشد می‌گوید و null برمی‌گرداند. */
+    private fun noteNumber(wanted: Int): Int? {
+        val count = notes.all().size
+        val number = if (wanted == -1) count else wanted
+        if (number in 1..count) return number
+        speaker.say(if (count == 0) "یادداشتی ندارید." else "چنین یادداشتی ندارید.")
+        return null
+    }
+
+    private fun card(wanted: Int): Card? {
+        val list = cards.list()
+        val card = when {
+            wanted == -1 -> list.lastOrNull()
+            wanted == 0 -> list.singleOrNull()
+            else -> list.getOrNull(wanted - 1)
+        }
+        if (card == null) {
+            speaker.say(
+                if (list.isEmpty()) "هنوز کارتی ذخیره نکرده‌اید."
+                else "بگویید کارت شمارهٔ چند.")
+        }
+        return card
+    }
+
+    // پیامک فقط آماده می‌شود؛ دکمهٔ ارسال را خود کاربر می‌زند
+    private fun sendCard(card: Card, name: String) = withContact(name) { contact ->
+        open(Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", contact.number, null))
+            .putExtra("sms_body", "${card.name}\n${card.number}"),
+            "پیامک برای ${contact.name} آماده است. بررسی کنید و ارسال را بزنید.")
+    }
+
     private fun saveNote(text: String) {
         notes.add(text)
+        notesChanged?.invoke()
         speaker.say("یادداشت شد.")
     }
 
@@ -632,9 +701,19 @@ class AvaService : Service() {
                 else playList(picked)
             }
             Waiting.NoteText -> saveNote(text)
+            is Waiting.ConfirmDelete ->
+                if (words.any { it == "بله" || it == "آره" || it == "اره" }) {
+                    notes.delete(state.number)
+                    notesChanged?.invoke()
+                    speaker.say("پاک شد.")
+                } else {
+                    speaker.say("پاک نشد.")
+                }
+            is Waiting.CardTo -> sendCard(state.card, text.removePrefix("به ").trim())
             Waiting.ConfirmClear ->
                 if (words.any { it == "بله" || it == "آره" || it == "اره" }) {
                     notes.clear()
+                    notesChanged?.invoke()
                     speaker.say("پاک شد.")
                 } else {
                     speaker.say("پاک نشد.")
